@@ -5,9 +5,6 @@ Computes Median, MAD, IQR, and Bowley Skewness according to Feature Schema v1.
 
 from __future__ import annotations
 
-import math
-from typing import Any
-
 
 def _median(values: list[float]) -> float:
     """Calculates median of a list of floats."""
@@ -27,6 +24,8 @@ def _quartiles(values: list[float]) -> tuple[float, float, float]:
         return 0.0, 0.0, 0.0
     sorted_v = sorted(values)
     n = len(sorted_v)
+    if n == 1:
+        return sorted_v[0], sorted_v[0], sorted_v[0]
     q2 = _median(sorted_v)
     mid = n // 2
     if n % 2 == 0:

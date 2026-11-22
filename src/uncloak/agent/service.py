@@ -16,15 +16,19 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
+from dataclasses import replace
 from typing import Any, Optional
 from urllib import request
 
 import psutil
 
-from uncloak.attribution.identity import classify_path
+from uncloak import __version__
 from uncloak.attribution.cache import SocketAttributionCache
+from uncloak.attribution.identity import classify_path, generate_process_guid, get_file_sha256
+from uncloak.attribution.table import get_extended_tcp_table
 from uncloak.attribution.trust import verify_authenticode
-from uncloak.capture.live import LivePacketCapture
+from uncloak.capture.live import DEFAULT_OUTBOUND_BPF, LivePacketCapture
 from uncloak.core.models import FlowSession
 from uncloak.core.policy import PolicyManager
 from uncloak.detection.model import C2Predictor
@@ -52,6 +56,9 @@ class UncloakAgentService:
         auth_token: Optional[str] = None,
         heartbeat_interval: float = 15.0,
         db_path: str = "uncloak.db",
+        iface: Optional[str] = None,
+        bpf_filter: Optional[str] = None,
+        siem_out: Optional[str] = None,
     ) -> None:
         self.manager_url = manager_url.rstrip("/")
         self.auth_token = (
@@ -60,17 +67,94 @@ class UncloakAgentService:
             or secrets.token_urlsafe(32)
         )
         self.heartbeat_interval = heartbeat_interval
+        self.iface = iface
+        self.siem_out = siem_out
         self.is_running = False
         self.host_id = f"host-{socket.gethostname().lower()}"
         self.hostname = socket.gethostname().upper()
         self.ip_address = self._resolve_primary_ip()
         self._lock = threading.Lock()
         self._active_sessions: dict[str, FlowSession] = {}
+        self._sig_cache: dict[tuple[str, float, int], tuple[bool, str]] = {}
+        self._sha_cache: dict[tuple[str, float, int], str] = {}
+        self._boot_time = float(psutil.boot_time())
         self.socket_cache = SocketAttributionCache(ttl_seconds=30.0)
         self.policy_manager = PolicyManager()
         self.predictor = C2Predictor()
-        self.live_capture = LivePacketCapture(local_ips={self.ip_address, "127.0.0.1"})
+        self.live_capture = LivePacketCapture(
+            bpf_filter=bpf_filter or DEFAULT_OUTBOUND_BPF,
+            local_ips={self.ip_address, "127.0.0.1", "::1"},
+        )
         self.telemetry_db = TelemetryDatabase(db_path=db_path)
+
+    def _cached_verify_authenticode(self, exe_path: str) -> tuple[bool, str]:
+        """Caches WinVerifyTrust results keyed by file path, mtime, and size."""
+        if not exe_path:
+            return False, "FILE_NOT_FOUND"
+        try:
+            st = os.stat(exe_path)
+            key = (exe_path, st.st_mtime, st.st_size)
+        except OSError:
+            return verify_authenticode(exe_path)
+
+        cached = self._sig_cache.get(key)
+        if cached is not None:
+            return cached
+        res = verify_authenticode(exe_path)
+        if len(self._sig_cache) >= 512:
+            self._sig_cache.clear()
+        self._sig_cache[key] = res
+        return res
+
+    def _cached_file_sha256(self, exe_path: str) -> str:
+        """Caches full-file SHA-256 hashes keyed by path, mtime, and size."""
+        if not exe_path:
+            return ""
+        try:
+            st = os.stat(exe_path)
+            key = (exe_path, st.st_mtime, st.st_size)
+        except OSError:
+            return ""
+        cached = self._sha_cache.get(key)
+        if cached is not None:
+            return cached
+        digest = get_file_sha256(exe_path) or ""
+        if len(self._sha_cache) >= 512:
+            self._sha_cache.clear()
+        self._sha_cache[key] = digest
+        return digest
+
+    def _resolve_pid_metadata(self, pid: int) -> dict[str, Any]:
+        """Resolves Hybrid Triplet metadata (ProcessGuid, SHA-256, Authenticode, Path Tier) for a PID."""
+        if pid <= 0:
+            return {}
+        try:
+            proc = psutil.Process(pid)
+            proc_name = proc.name() or f"pid-{pid}"
+            exe_path = proc.exe() or ""
+            create_time = float(proc.create_time() or 0.0)
+            is_signed, _ = self._cached_verify_authenticode(exe_path)
+            return {
+                "process_name": proc_name,
+                "executable_path": exe_path,
+                "process_guid": generate_process_guid(self._boot_time, pid, create_time),
+                "sha256": self._cached_file_sha256(exe_path),
+                "is_signed": is_signed,
+                "path_class": classify_path(exe_path),
+            }
+        except (psutil.NoSuchProcess, psutil.AccessDenied, OSError):
+            return {}
+
+    def _refresh_socket_cache(self) -> int:
+        """Populates the ephemeral 5-tuple attribution cache from the kernel TCP table."""
+        try:
+            rows = get_extended_tcp_table()
+            ingested = self.socket_cache.ingest_table_rows(rows, resolver=self._resolve_pid_metadata)
+            self.socket_cache.prune_expired()
+            return ingested
+        except Exception as exc:
+            logger.debug("Socket cache refresh error: %s", exc)
+            return 0
 
     def _resolve_primary_ip(self) -> str:
         """Determines the primary local IP address without external DNS calls."""
@@ -82,13 +166,14 @@ class UncloakAgentService:
             return "127.0.0.1"
 
     def start(self, daemon: bool = True) -> None:
-        """Starts the background telemetry loop and heartbeat synchronization."""
+        """Starts live packet capture, socket attribution cache, and heartbeat synchronization."""
         self.is_running = True
         logger.info(
             "Starting Uncloak Agent [%s] reporting to %s",
             self.hostname,
             self.manager_url,
         )
+        self.live_capture.start(iface=self.iface)
 
         if daemon:
             t = threading.Thread(target=self._telemetry_worker, daemon=True)
@@ -118,7 +203,6 @@ class UncloakAgentService:
                 remote_port=state.dst_port,
             )
             if attr is not None:
-                from dataclasses import replace
                 features = replace(
                     features,
                     proc_signed=1 if attr.is_signed else 0,
@@ -159,28 +243,58 @@ class UncloakAgentService:
             )
 
             mitigated = False
+            mode = eff_pol["effective_mode"]
             can_auto = (
-                eff_pol["effective_mode"] in ("auto_wfp", "auto_sever")
+                mode in ("auto_wfp", "auto_sever")
                 and not eff_pol["maintenance_mode"]
                 and score >= block_conf
             )
             if can_auto:
                 severed = sever_tcp_connection(state.local_ip, state.last_local_port, state.dst_ip, state.dst_port)
                 blocked = True
-                if exe_path:
+                if mode == "auto_wfp" and exe_path:
                     blocked = block_application_destination(
                         rule_name=f"Uncloak_Auto_{state.dst_ip}",
                         program_path=exe_path,
                         remote_ip=state.dst_ip,
                     )
                 mitigated = severed and blocked
+                action_type = "AUTONOMOUS_SEVER_WFP" if mode == "auto_wfp" else "AUTONOMOUS_SEVER_TCB"
                 self.telemetry_db.record_mitigation(
-                    action_id=f"mit-{state.flow_key}-{int(time.time())}",
-                    action_type="AUTONOMOUS_SEVER_WFP",
+                    action_id=f"mit-{state.flow_key}-{int(time.time() * 1000)}-{uuid.uuid4().hex[:6]}",
+                    action_type=action_type,
                     target_pid=pid,
                     target_destination=f"{state.dst_ip}:{state.dst_port}",
                     success=mitigated,
                     details=f"guid={proc_guid} sha256={proc_sha256}",
+                )
+
+            if self.siem_out:
+                ev = build_ocsf_detection_event(
+                    event_id=EVENT_ID_CONTAINMENT_EXECUTED if mitigated else EVENT_ID_C2_DETECTED,
+                    hostname=self.hostname,
+                    src_ip=state.local_ip,
+                    src_port=state.last_local_port,
+                    dst_ip=state.dst_ip,
+                    dst_port=state.dst_port,
+                    pid=pid,
+                    process_name=proc_name,
+                    process_path=exe_path,
+                    process_guid=proc_guid,
+                    sha256=proc_sha256,
+                    is_signed=bool(attr.is_signed) if attr else False,
+                    threat_score=score,
+                    severity_label=verdict,
+                    c2_framework=str(pred.get("c2_profile_hint") or "Unknown C2 Beacon"),
+                    mitre_technique=str(pred.get("mitre_technique") or "T1071.001"),
+                    features_v1=pred.get("feature_vector_v1"),
+                    reasons=pred.get("top_features"),
+                )
+                append_ndjson_alert(ev, log_path=self.siem_out)
+                emit_windows_event_log(
+                    EVENT_ID_CONTAINMENT_EXECUTED if mitigated else EVENT_ID_C2_DETECTED,
+                    verdict,
+                    ev["message"],
                 )
 
             findings.append({
@@ -198,9 +312,10 @@ class UncloakAgentService:
         return findings
 
     def _telemetry_worker(self) -> None:
-        """Continuous background loop evaluating live flows and dispatching heartbeats."""
+        """Continuous background loop refreshing socket attribution, evaluating live flows, and sending heartbeats."""
         while self.is_running:
             try:
+                self._refresh_socket_cache()
                 self.evaluate_live_flows()
                 self._send_heartbeat()
             except Exception as exc:
@@ -216,11 +331,16 @@ class UncloakAgentService:
             raw_conns = psutil.net_connections(kind="tcp")
             for c in raw_conns:
                 if c.status == "ESTABLISHED" and c.raddr:
+                    laddr_str = f"{c.laddr.ip}:{c.laddr.port}"
+                    raddr_str = f"{c.raddr.ip}:{c.raddr.port}"
                     connections.append({
-                        "laddr": f"{c.laddr.ip}:{c.laddr.port}",
-                        "raddr": f"{c.raddr.ip}:{c.raddr.port}",
+                        "laddr": laddr_str,
+                        "raddr": raddr_str,
+                        "local_addr": laddr_str,
+                        "remote_addr": raddr_str,
                         "status": c.status,
-                        "pid": c.pid,
+                        "state": c.status,
+                        "pid": c.pid or 0,
                     })
         except Exception:
             pass
@@ -264,8 +384,8 @@ class UncloakAgentService:
                         sock["process_name"] = p_name
                         sock["bytes_str"] = bandwidth_str if total_bytes > 0 else "0 B"
 
-                    # Genuine Authenticode verification and path classification
-                    is_signed, sig_details = verify_authenticode(exe_path)
+                    # Genuine Authenticode verification (cached) and path classification
+                    is_signed, sig_details = self._cached_verify_authenticode(exe_path)
                     path_class = classify_path(exe_path)
 
                     processes.append({
@@ -302,7 +422,7 @@ class UncloakAgentService:
             "hostname": self.hostname,
             "ip_address": self.ip_address,
             "os_version": f"{platform.system()} {platform.release()}",
-            "agent_version": "0.1.0",
+            "agent_version": __version__,
             "timestamp": time.time(),
             "active_sockets": len(conns) if conns else len(self._active_sessions),
             "processes": procs,
@@ -459,10 +579,10 @@ class UncloakAgentService:
 
         return events, out_path, win_statuses
 
-    def run_local_tui(self) -> int:
+    def run_local_tui(self, demo_mode: bool = False) -> int:
         """Launches the Rich terminal cockpit locally for physical break-glass triage."""
         from uncloak.ui.cockpit import run_cockpit
-        return run_cockpit(demo_mode=True)
+        return run_cockpit(demo_mode=demo_mode)
 
 
 def _compact_bin_cmd(python_exe: str, max_len: int = 58) -> str:
@@ -587,6 +707,17 @@ def install_windows_service(console: Optional[object] = None) -> bool:
 
 def uninstall_windows_service(console: Optional[object] = None) -> bool:
     """Removes the Uncloak Agent background task from Windows."""
+    if sys.platform != "win32":
+        _render_service_lifecycle_panel(
+            "Windows SYSTEM Service Lifecycle (UncloakSensor)",
+            "UNSUPPORTED OS",
+            "bold #f59e0b",
+            [("Platform", sys.platform, "#cbd5e1")],
+            hint="Windows Task Scheduler removal requires Windows (Win32 API).",
+            console=console,
+        )
+        return False
+
     task_name = "UncloakEndpointAgent"
     cmd = ["schtasks", "/delete", "/tn", task_name, "/f"]
     res = subprocess.run(cmd, shell=False, capture_output=True, text=True)
@@ -615,6 +746,17 @@ def uninstall_windows_service(console: Optional[object] = None) -> bool:
 
 def query_service_status(console: Optional[object] = None) -> None:
     """Queries the running state of the Uncloak Agent Windows task."""
+    if sys.platform != "win32":
+        _render_service_lifecycle_panel(
+            "Windows SYSTEM Service Lifecycle (UncloakSensor)",
+            "UNSUPPORTED OS",
+            "bold #f59e0b",
+            [("Platform", sys.platform, "#cbd5e1")],
+            hint="Windows Task Scheduler status requires Windows (Win32 API).",
+            console=console,
+        )
+        return
+
     task_name = "UncloakEndpointAgent"
     cmd = ["schtasks", "/query", "/tn", task_name, "/fo", "LIST"]
     res = subprocess.run(cmd, shell=False, capture_output=True, text=True)

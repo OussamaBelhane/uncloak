@@ -584,6 +584,11 @@ class FleetManager:
             ),
         }
 
+        # Track all baseline demo hosts (except intentionally muted host-remote-field-08)
+        self._demo_online_host_ids: set[str] = {
+            hid for hid, ep in self.hosts.items() if ep.status != "MUTED"
+        }
+
         # Initialize Cross-Host Campaigns
         self.campaigns: dict[str, CampaignCluster] = {
             "camp-alpha": CampaignCluster(
@@ -763,15 +768,10 @@ class FleetManager:
             now = time.time()
             total_hosts = len(self.hosts)
 
-            # Dead-Man's Switch: Check heartbeat staleness
-            demo_hosts = {
-                "host-win-prod-srv01", "host-win-app-srv02", "host-ws-eng-04", 
-                "host-ws-eng-09", "host-dc01-prod", "host-dc02-backup", 
-                "host-ws-dev-12", "host-fin-exec-01", "host-fin-billing-03", "host-gw-edge-01"
-            }
+            # Dead-Man's Switch: Check heartbeat staleness for live agents
             muted_hosts = 0
             for host_id, h in self.hosts.items():
-                if host_id not in demo_hosts and (now - h.last_heartbeat > 45.0):
+                if host_id not in self._demo_online_host_ids and (now - h.last_heartbeat > 45.0):
                     h.status = "MUTED"
                     muted_hosts += 1
                 elif h.status == "MUTED":
@@ -1091,9 +1091,9 @@ class FleetManager:
                             parent_process=r"services.exe (PID 684)",
                             sha256="4d71bc294a21...912f",
                             ja4_fingerprint="t13d1516h2_safe",
-                            heuristic_signals=["Signed Microsoft PE", "Standard Enterprise Telemetry"],
-                            detection_reasons=[],
-                            bursts=1,
+                            heuristic_signals="Signed Microsoft PE │ Standard Enterprise Telemetry",
+                            detection_reasons="Signed Enterprise Baseline",
+                            bursts="1 burst (live)",
                             user_context=r"NT AUTHORITY\SYSTEM",
                             is_severed=False,
                             mitre_technique="N/A",

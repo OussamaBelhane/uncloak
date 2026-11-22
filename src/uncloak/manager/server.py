@@ -6,8 +6,9 @@ Receives live endpoint flows from agents, executes correlation, and dispatches r
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, List
-import asyncio
+from typing import Any, Dict
+
+from uncloak import __version__
 
 logger = logging.getLogger("uncloak.manager.server")
 
@@ -54,13 +55,13 @@ def create_app() -> Any:
     """Factory creating the FastAPI app instance when fastapi is installed."""
     try:
         from fastapi import FastAPI, WebSocket
-        app = FastAPI(title="Uncloak Central Fleet Manager API", version="0.1.0")
+        app = FastAPI(title="Uncloak Central Fleet Manager API", version=__version__)
 
         server = IngestionServer()
 
         @app.get("/api/v1/health")
         def health_check() -> dict[str, str]:
-            return {"status": "ONLINE", "version": "0.1.0"}
+            return {"status": "ONLINE", "version": __version__}
 
         @app.post("/api/v1/telemetry")
         async def post_telemetry(payload: dict[str, Any]) -> dict[str, Any]:

@@ -5,6 +5,7 @@ Groups discrete TCP packets separated by <200ms into application bursts and cons
 
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -29,10 +30,13 @@ class BurstAggregator:
     Merges packets within 200ms into a single communication burst.
     """
 
-    def __init__(self, burst_threshold_seconds: float = 0.200) -> None:
+    def __init__(self, burst_threshold_seconds: float = 0.200, max_bursts: int = 256) -> None:
+        if max_bursts <= 0:
+            raise ValueError("max_bursts must be positive")
         self.burst_threshold = burst_threshold_seconds
+        self.max_bursts = int(max_bursts)
         self.current_burst: Optional[BurstRecord] = None
-        self.completed_bursts: list[BurstRecord] = []
+        self.completed_bursts: deque[BurstRecord] = deque(maxlen=self.max_bursts)
 
     def ingest_packet(
         self,

@@ -27,8 +27,25 @@ TCP_STATES = {
     12: "DELETE_TCB",
 }
 
+# Linux /proc/net/tcp connection state codes (include/net/tcp_states.h)
+LINUX_TCP_STATES = {
+    1: "ESTABLISHED",
+    2: "SYN_SENT",
+    3: "SYN_RECV",
+    4: "FIN_WAIT1",
+    5: "FIN_WAIT2",
+    6: "TIME_WAIT",
+    7: "CLOSE",
+    8: "CLOSE_WAIT",
+    9: "LAST_ACK",
+    10: "LISTEN",
+    11: "CLOSING",
+    12: "NEW_SYN_RECV",
+}
+
 # TCP_TABLE_CLASS enum value for owner PID table
 TCP_TABLE_OWNER_PID_ALL = 5
+ERROR_INSUFFICIENT_BUFFER = 122
 
 
 class MIB_TCPROW_OWNER_PID(ctypes.Structure):
@@ -62,38 +79,66 @@ def get_extended_tcp_table() -> list[dict[str, Any]]:
         return _get_posix_tcp_table()
 
     iphlpapi = ctypes.windll.iphlpapi  # type: ignore[attr-defined]
+    get_table = iphlpapi.GetExtendedTcpTable
+    get_table.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_ulong),
+        ctypes.c_bool,
+        ctypes.c_ulong,
+        ctypes.c_ulong,
+        ctypes.c_ulong,
+    ]
+    get_table.restype = ctypes.c_ulong
+
     size = ctypes.c_ulong(0)
+    buf = None
+    ret = ERROR_INSUFFICIENT_BUFFER
 
-    # First probe call to retrieve required buffer size
-    ret = iphlpapi.GetExtendedTcpTable(
-        None,
-        ctypes.byref(size),
-        True,  # bOrder: sort by local IP/port
-        socket.AF_INET,
-        TCP_TABLE_OWNER_PID_ALL,
-        0,
-    )
+    # Retry loop handles concurrent socket churn between probe and fetch
+    for _ in range(4):
+        if size.value == 0:
+            ret = get_table(
+                None,
+                ctypes.byref(size),
+                True,
+                socket.AF_INET,
+                TCP_TABLE_OWNER_PID_ALL,
+                0,
+            )
+            if ret != ERROR_INSUFFICIENT_BUFFER or size.value == 0:
+                if ret != 0:
+                    return []
+        alloc_size = size.value + 4096
+        size = ctypes.c_ulong(alloc_size)
+        buf = (ctypes.c_byte * alloc_size)()
+        ret = get_table(
+            ctypes.byref(buf),
+            ctypes.byref(size),
+            True,
+            socket.AF_INET,
+            TCP_TABLE_OWNER_PID_ALL,
+            0,
+        )
+        if ret == 0:
+            break
+        if ret != ERROR_INSUFFICIENT_BUFFER:
+            return []
 
-    buf = (ctypes.c_byte * size.value)()
-    ret = iphlpapi.GetExtendedTcpTable(
-        ctypes.byref(buf),
-        ctypes.byref(size),
-        True,
-        socket.AF_INET,
-        TCP_TABLE_OWNER_PID_ALL,
-        0,
-    )
-
-    if ret != 0:
+    if ret != 0 or buf is None:
         return []
 
     # First DWORD is dwNumEntries
+    buf_len = len(buf)
+    if buf_len < ctypes.sizeof(ctypes.c_ulong):
+        return []
     num_entries = ctypes.c_ulong.from_buffer_copy(buf, 0).value
     row_size = ctypes.sizeof(MIB_TCPROW_OWNER_PID)
     offset = ctypes.sizeof(ctypes.c_ulong)
 
     rows: list[dict[str, Any]] = []
     for _ in range(num_entries):
+        if offset + row_size > buf_len:
+            break
         row = MIB_TCPROW_OWNER_PID.from_buffer_copy(buf, offset)
         offset += row_size
         rows.append({
@@ -131,7 +176,7 @@ def _get_posix_tcp_table() -> list[dict[str, Any]]:
                 state_id = int(state_hex, 16)
 
                 results.append({
-                    "state": TCP_STATES.get(state_id, f"STATE_{state_id}"),
+                    "state": LINUX_TCP_STATES.get(state_id, f"STATE_{state_id}"),
                     "state_id": state_id,
                     "local_ip": local_ip,
                     "local_port": local_port,

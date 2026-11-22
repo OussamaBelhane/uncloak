@@ -31,6 +31,8 @@ WTD_UI_NONE = 2
 WTD_REVOKE_NONE = 0
 WTD_CHOICE_FILE = 1
 WTD_STATEACTION_IGNORE = 0
+WTD_REVOCATION_CHECK_NONE = 0x00000010
+WTD_CACHE_ONLY_URL_RETRIEVAL = 0x00001000
 
 
 class WINTRUST_FILE_INFO(ctypes.Structure):
@@ -73,6 +75,9 @@ def verify_authenticode(file_path: str) -> tuple[bool, str]:
 
     try:
         wintrust = ctypes.windll.wintrust  # type: ignore[attr-defined]
+        verify_fn = wintrust.WinVerifyTrust
+        verify_fn.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
+        verify_fn.restype = ctypes.c_long
 
         file_info = WINTRUST_FILE_INFO()
         file_info.cbStruct = ctypes.sizeof(WINTRUST_FILE_INFO)
@@ -91,12 +96,12 @@ def verify_authenticode(file_path: str) -> tuple[bool, str]:
         win_data.dwStateAction = WTD_STATEACTION_IGNORE
         win_data.hWVTStateData = None
         win_data.pwszURLReference = None
-        win_data.dwProvFlags = 0x00000080  # WTD_CACHE_ONLY_URL_RETRIEVAL
+        win_data.dwProvFlags = WTD_REVOCATION_CHECK_NONE | WTD_CACHE_ONLY_URL_RETRIEVAL
         win_data.dwUIContext = 0
 
         action_guid = WINTRUST_ACTION_GENERIC_VERIFY_V2
 
-        result = wintrust.WinVerifyTrust(
+        result = verify_fn(
             None,
             ctypes.byref(action_guid),
             ctypes.byref(win_data),

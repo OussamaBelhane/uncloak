@@ -17,10 +17,14 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Optional
 from urllib.parse import urlparse
 
+from uncloak import __version__
 from uncloak.core.policy import PolicyManager
 from uncloak.manager.fleet import FleetManager
 from uncloak.ui.cockpit import FlowEntry, export_telemetry_json
 from uncloak.ui.layout import CockpitState
+
+_LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+_MAX_POST_BODY_BYTES = 4 * 1024 * 1024
 
 
 class CockpitDataManager:
@@ -186,7 +190,7 @@ class CockpitDataManager:
 
             return {
                 "app_name": "UNCLOAK",
-                "version": "v0.1.0",
+                "version": f"v{__version__}",
                 "active_tab": self.active_tab,
                 "fleet_summary": fleet_summary,
                 "hosts": hosts_list,
@@ -309,6 +313,22 @@ class UncloakHTTPHandler(BaseHTTPRequestHandler):
         except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError):
             pass
 
+    def _is_loopback_request(self, check_origin: bool = False) -> bool:
+        """Validates Host and optional Origin headers against loopback addresses to block CSRF and DNS rebinding."""
+        host_hdr = (self.headers.get("Host") or "").strip()
+        if host_hdr:
+            parsed_host = urlparse(f"http://{host_hdr}").hostname or ""
+            if parsed_host.lower() not in _LOOPBACK_HOSTS:
+                return False
+
+        if check_origin:
+            origin_hdr = (self.headers.get("Origin") or "").strip()
+            if origin_hdr:
+                parsed_origin = urlparse(origin_hdr)
+                if (parsed_origin.hostname or "").lower() not in _LOOPBACK_HOSTS:
+                    return False
+        return True
+
     def send_json(self, data: Any, status: int = 200) -> None:
         try:
             body = json.dumps(data).encode("utf-8")
@@ -316,7 +336,8 @@ class UncloakHTTPHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
-            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
             self.end_headers()
             self.wfile.write(body)
         except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError):
@@ -368,22 +389,46 @@ class UncloakHTTPHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         try:
+            if not self._is_loopback_request(check_origin=True):
+                self.send_json({"success": False, "error": "Forbidden cross-origin or non-loopback request"}, status=403)
+                return
+
             parsed = urlparse(self.path)
-            content_length = int(self.headers.get("Content-Length", 0))
+            try:
+                content_length = int(self.headers.get("Content-Length", 0))
+            except (ValueError, TypeError):
+                self.send_json({"success": False, "error": "Invalid Content-Length header"}, status=400)
+                return
+
+            if content_length < 0 or content_length > _MAX_POST_BODY_BYTES:
+                self.send_json({"success": False, "error": "Request body size out of bounds"}, status=413)
+                return
+
             body = self.rfile.read(content_length) if content_length > 0 else b"{}"
             try:
                 req_data = json.loads(body.decode("utf-8")) if body else {}
+                if not isinstance(req_data, dict):
+                    req_data = {}
             except Exception:
-                req_data = {}
+                self.send_json({"success": False, "error": "Malformed JSON payload"}, status=400)
+                return
 
             if parsed.path == "/api/sever":
-                pid = int(req_data.get("pid", 0))
+                try:
+                    pid = int(req_data.get("pid", 0))
+                except (ValueError, TypeError):
+                    self.send_json({"success": False, "error": "Invalid pid"}, status=400)
+                    return
                 host_id = req_data.get("host_id") or DATA_MANAGER.fleet.selected_host_id
                 success = DATA_MANAGER.sever_flow(host_id, pid)
                 self.send_json({"success": success, "pid": pid, "host_id": host_id})
 
             elif parsed.path == "/api/tarpit":
-                pid = int(req_data.get("pid", 0))
+                try:
+                    pid = int(req_data.get("pid", 0))
+                except (ValueError, TypeError):
+                    self.send_json({"success": False, "error": "Invalid pid"}, status=400)
+                    return
                 host_id = req_data.get("host_id") or DATA_MANAGER.fleet.selected_host_id
                 success = DATA_MANAGER.tarpit_flow(host_id, pid)
                 self.send_json({"success": success, "pid": pid, "host_id": host_id})
@@ -448,7 +493,15 @@ class UncloakHTTPHandler(BaseHTTPRequestHandler):
 
 def get_cockpit_html(initial_payload: dict[str, Any] | None = None) -> str:
     """Returns the complete enterprise web dashboard application with dual theme, table-first views, and slide-over drawer."""
-    initial_json = json.dumps(initial_payload) if initial_payload is not None else "null"
+    if initial_payload is not None:
+        initial_json = (
+            json.dumps(initial_payload)
+            .replace("</", "<\\/")
+            .replace("\u2028", "\\u2028")
+            .replace("\u2029", "\\u2029")
+        )
+    else:
+        initial_json = "null"
     html_content = r"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -5068,6 +5121,9 @@ def launch_desktop(port: Optional[int] = None) -> int:
         server_thread.join()
     except KeyboardInterrupt:
         pass
+    finally:
+        server.shutdown()
+        server.server_close()
     return 0
 
 

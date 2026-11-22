@@ -13,15 +13,16 @@ import psutil
 from rich.console import Console
 from rich.live import Live
 
-from uncloak.attribution.identity import classify_path, generate_process_guid
+from uncloak.attribution.identity import classify_path, generate_process_guid, get_file_sha256
 from uncloak.attribution.trust import verify_authenticode
+from uncloak.mitigation.eviction import sever_tcp_connection
 from uncloak.ui.layout import CockpitState, FlowEntry, build_cockpit_layout, get_visible_flows
 
 
 def collect_live_host_flows(limit: int = 32) -> list[FlowEntry]:
     """Collects genuine live outbound ESTABLISHED TCP flows attributed to Windows processes."""
-    import hashlib
     flows: list[FlowEntry] = []
+    boot_time = float(psutil.boot_time())
     try:
         conns = psutil.net_connections(kind="tcp")
     except Exception:
@@ -42,6 +43,7 @@ def collect_live_host_flows(limit: int = 32) -> list[FlowEntry]:
         exe_path = ""
         cmd_line = ""
         user_ctx = "NT AUTHORITY\\SYSTEM"
+        create_time_val = 0.0
         create_time_str = time.strftime("%Y-%m-%d %H:%M:%S")
         if pid > 0:
             try:
@@ -50,20 +52,16 @@ def collect_live_host_flows(limit: int = 32) -> list[FlowEntry]:
                 exe_path = p.exe() or ""
                 cmd_line = " ".join(p.cmdline())[:180]
                 user_ctx = p.username() or "SYSTEM"
-                create_time_str = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(p.create_time()))
+                create_time_val = float(p.create_time() or 0.0)
+                if create_time_val:
+                    create_time_str = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(create_time_val))
             except (psutil.NoSuchProcess, psutil.AccessDenied):
                 pass
 
         is_signed, sig_details = verify_authenticode(exe_path) if exe_path else (True, "Kernel / Protected Process")
         path_tier = classify_path(exe_path)
 
-        sha_digest = "Unresolved (Kernel / AccessDenied)"
-        if exe_path and os.path.isfile(exe_path):
-            try:
-                with open(exe_path, "rb") as fh:
-                    sha_digest = hashlib.sha256(fh.read(65536)).hexdigest()
-            except Exception:
-                pass
+        sha_digest = get_file_sha256(exe_path) or "Unresolved (Kernel / AccessDenied)"
 
         # Real trust heuristics for live unbuffered socket inspection
         score = 0.05
@@ -106,7 +104,7 @@ def collect_live_host_flows(limit: int = 32) -> list[FlowEntry]:
                 parent_process=f"PID {pid}",
                 sig_info=sig_details,
                 sha256=sha_digest,
-                process_guid=generate_process_guid(pid, int(time.time())),
+                process_guid=generate_process_guid(boot_time, pid, create_time_val),
                 ja4_fingerprint="Live Socket Inspection (Enable Npcap for JA4)",
                 heuristic_signals=" | ".join(reasons),
                 detection_reasons=" | ".join(reasons),
@@ -575,12 +573,14 @@ class NonBlockingKeyboard:
     """Provides platform-agnostic non-blocking key reads."""
     def __init__(self) -> None:
         self.is_windows = (os.name == "nt")
-        if not self.is_windows:
+        self._tty_active = False
+        if not self.is_windows and sys.stdin.isatty():
             import termios
             import tty
             self.fd = sys.stdin.fileno()
             self.old_settings = termios.tcgetattr(self.fd)
             tty.setcbreak(self.fd)
+            self._tty_active = True
 
     def read_key(self) -> Optional[str]:
         if self.is_windows:
@@ -620,6 +620,8 @@ class NonBlockingKeyboard:
                     return None
             return None
         else:
+            if not self._tty_active:
+                return None
             import select
             rlist, _, _ = select.select([self.fd], [], [], 0.05)
             if rlist:
@@ -673,7 +675,7 @@ class NonBlockingKeyboard:
             return None
 
     def restore(self) -> None:
-        if not self.is_windows:
+        if not self.is_windows and self._tty_active:
             import termios
             try:
                 termios.tcsetattr(self.fd, termios.TCSADRAIN, self.old_settings)
@@ -834,13 +836,24 @@ def run_cockpit(demo_mode: bool = False) -> int:
                         elif key.lower() == "k":
                             if visible_flows and 0 <= state.selected_index < total_visible:
                                 target = visible_flows[state.selected_index]
-                                if target.is_threat:
-                                    target.is_severed = True
-                                    target.threat_score = 0.0
-                                    target.threat_label = "SAFE"
-                                    target.state = "SEVERED (Host Clean)"
-                                    state.active_beacons = sum(1 for f in state.flows if f.is_threat and not f.is_severed)
-                                    state.siem_event = f"EID 9002 (Severed PID {target.pid})"
+                                if target.is_threat and not target.is_severed:
+                                    ok = True
+                                    if not state.demo_mode:
+                                        ok = sever_tcp_connection(
+                                            target.src_ip,
+                                            target.src_port,
+                                            target.dst_ip,
+                                            target.dst_port,
+                                        )
+                                    if ok:
+                                        target.is_severed = True
+                                        target.threat_score = 0.0
+                                        target.threat_label = "SAFE"
+                                        target.state = "SEVERED (Host Clean)"
+                                        state.active_beacons = sum(1 for f in state.flows if f.is_threat and not f.is_severed)
+                                        state.siem_event = f"EID 9002 (Severed PID {target.pid})"
+                                    else:
+                                        state.siem_event = f"Eviction Failed (PID {target.pid} - Need Admin)"
                                     needs_render = True
                         elif key.lower() == "c":
                             if visible_flows and 0 <= state.selected_index < total_visible:
@@ -944,16 +957,27 @@ def run_cockpit(demo_mode: bool = False) -> int:
                                 state.viewport_start = 0
                                 state.siem_event = "Filter: Threats Only" if state.filter_threats_only else "Filter: All Flows"
                                 needs_render = True
-                            elif key_lower == "k":  # Kill socket simulation
+                            elif key_lower == "k":  # Surgical socket teardown
                                 if visible_flows and 0 <= state.selected_index < total_visible:
                                     target = visible_flows[state.selected_index]
-                                    if target.is_threat:
-                                        target.is_severed = True
-                                        target.threat_score = 0.0
-                                        target.threat_label = "SAFE"
-                                        target.state = "SEVERED (Host Clean)"
-                                        state.active_beacons = sum(1 for f in state.flows if f.is_threat and not f.is_severed)
-                                        state.siem_event = f"EID 9002 (Severed PID {target.pid})"
+                                    if target.is_threat and not target.is_severed:
+                                        ok = True
+                                        if not state.demo_mode:
+                                            ok = sever_tcp_connection(
+                                                target.src_ip,
+                                                target.src_port,
+                                                target.dst_ip,
+                                                target.dst_port,
+                                            )
+                                        if ok:
+                                            target.is_severed = True
+                                            target.threat_score = 0.0
+                                            target.threat_label = "SAFE"
+                                            target.state = "SEVERED (Host Clean)"
+                                            state.active_beacons = sum(1 for f in state.flows if f.is_threat and not f.is_severed)
+                                            state.siem_event = f"EID 9002 (Severed PID {target.pid})"
+                                        else:
+                                            state.siem_event = f"Eviction Failed (PID {target.pid} - Need Admin)"
                                         needs_render = True
                             elif key_lower == "c":  # Copy binary path
                                 if visible_flows and 0 <= state.selected_index < total_visible:

@@ -7,11 +7,13 @@ from __future__ import annotations
 
 import ipaddress
 import logging
-import os
+import re
 import subprocess
 import sys
 
 logger = logging.getLogger("uncloak.mitigation.firewall")
+
+_SAFE_RULE_NAME_RE = re.compile(r"^[A-Za-z0-9_.\-: ]{1,128}$")
 
 
 def _is_valid_ip(ip_str: str) -> bool:
@@ -21,6 +23,18 @@ def _is_valid_ip(ip_str: str) -> bool:
         return True
     except ValueError:
         return False
+
+
+def _is_valid_rule_name(rule_name: str) -> bool:
+    """Validates Windows firewall rule name characters."""
+    return bool(rule_name and _SAFE_RULE_NAME_RE.match(rule_name))
+
+
+def _is_valid_program_path(program_path: str) -> bool:
+    """Rejects empty paths or control characters before invoking netsh."""
+    if not program_path or len(program_path) > 512:
+        return False
+    return not any(ch in program_path for ch in ("\x00", "\r", "\n", '"', ";"))
 
 
 def block_application_destination(
@@ -34,6 +48,12 @@ def block_application_destination(
     """
     if not _is_valid_ip(remote_ip):
         logger.error("Invalid IP address supplied for containment rule: %s", remote_ip)
+        return False
+    if not _is_valid_rule_name(rule_name):
+        logger.error("Invalid rule name supplied for containment rule: %s", rule_name)
+        return False
+    if not _is_valid_program_path(program_path):
+        logger.error("Invalid program path supplied for containment rule: %s", program_path)
         return False
 
     if sys.platform != "win32":
@@ -85,6 +105,9 @@ def block_application_destination(
 
 def remove_containment_rule(rule_name: str) -> bool:
     """Removes a previously enforced containment firewall rule by name."""
+    if not _is_valid_rule_name(rule_name):
+        logger.error("Invalid rule name supplied for removal: %s", rule_name)
+        return False
     if sys.platform != "win32":
         logger.info("[POSIX SIMULATION] remove_containment_rule: '%s'", rule_name)
         return True

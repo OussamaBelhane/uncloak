@@ -456,17 +456,25 @@ def _handle_policy_cli(args: list[str]) -> int:
         return 0
 
     if parsed.action == "set-tier":
-        res = pm.set_host_override(host_id=parsed.host, tier=parsed.tier)
+        try:
+            res = pm.set_host_override(host_id=parsed.host, tier=parsed.tier)
+        except ValueError as exc:
+            out.print(f"[bold #ef4444][-][/] {exc}")
+            return 1
         out.print(f"[bold #10b981][+][/] AD Tier reassigned: host={parsed.host or 'local'} -> [bold]{res.get('tier')}[/]")
         return 0
 
     if parsed.action == "set-thresholds":
-        res = pm.set_thresholds(
-            alert_confidence=parsed.alert,
-            block_confidence=parsed.block,
-            max_mad_ratio=parsed.mad,
-            min_bursts=parsed.bursts,
-        )
+        try:
+            res = pm.set_thresholds(
+                alert_confidence=parsed.alert,
+                block_confidence=parsed.block,
+                max_mad_ratio=parsed.mad,
+                min_bursts=parsed.bursts,
+            )
+        except ValueError as exc:
+            out.print(f"[bold #ef4444][-][/] {exc}")
+            return 1
         out.print(f"[bold #10b981][+][/] Thresholds updated: Alert={res['alert_confidence']:.3f}, Block={res['block_confidence']:.3f}, MAD={res['max_mad_ratio']:.3f}, Bursts={res['min_bursts']}")
         return 0
 
@@ -480,7 +488,11 @@ def _handle_policy_cli(args: list[str]) -> int:
             "inherit": "inherit",
         }
         maint = True if parsed.maintenance else (False if parsed.no_maintenance else None)
-        res = pm.set_host_override(host_id=parsed.host, mode=mode_map[parsed.mode], maintenance_mode=maint)
+        try:
+            res = pm.set_host_override(host_id=parsed.host, mode=mode_map[parsed.mode], maintenance_mode=maint)
+        except ValueError as exc:
+            out.print(f"[bold #ef4444][-][/] {exc}")
+            return 1
         out.print(f"[bold #10b981][+][/] Host policy override applied: {res or 'Cleared (Inherited)'}")
         return 0
 
@@ -553,7 +565,14 @@ def main(args: Optional[list[str]] = None) -> int:
         from uncloak.export.siem import render_service_console_preview
 
         mgr_url = parsed_args.soc_url or f"http://127.0.0.1:{parsed_args.port}"
-        agent = UncloakAgentService(manager_url=mgr_url, heartbeat_interval=parsed_args.interval)
+        agent = UncloakAgentService(
+            manager_url=mgr_url,
+            heartbeat_interval=parsed_args.interval,
+            db_path=parsed_args.db,
+            iface=parsed_args.interface,
+            bpf_filter=parsed_args.filter,
+            siem_out=parsed_args.siem_out,
+        )
         if parsed_args.json:
             events, _, _ = agent.emit_siem_cycle(
                 ndjson_path=parsed_args.siem_out,

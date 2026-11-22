@@ -18,6 +18,10 @@ class TelemetryDatabase:
 
     def __init__(self, db_path: str = "uncloak.db") -> None:
         self.db_path = db_path
+        if db_path != ":memory:":
+            parent = os.path.dirname(os.path.abspath(db_path))
+            if parent:
+                os.makedirs(parent, exist_ok=True)
         self._lock = threading.Lock()
         self._init_db()
 
@@ -101,9 +105,21 @@ class TelemetryDatabase:
             try:
                 with conn:
                     conn.execute("""
-                        INSERT OR REPLACE INTO flow_events
+                        INSERT INTO flow_events
                         (flow_id, timestamp, pid, process_name, exe_path, src_ip, src_port, dst_ip, dst_port, threat_score, verdict, features_json)
                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(flow_id) DO UPDATE SET
+                            timestamp=excluded.timestamp,
+                            pid=excluded.pid,
+                            process_name=excluded.process_name,
+                            exe_path=excluded.exe_path,
+                            src_ip=excluded.src_ip,
+                            src_port=excluded.src_port,
+                            dst_ip=excluded.dst_ip,
+                            dst_port=excluded.dst_port,
+                            threat_score=excluded.threat_score,
+                            verdict=excluded.verdict,
+                            features_json=excluded.features_json
                     """, (
                         flow_id,
                         time.time(),

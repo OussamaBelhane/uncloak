@@ -20,9 +20,7 @@ from uncloak.core.models import FlowFeaturesV1
 
 logger = logging.getLogger("uncloak.capture.live")
 
-DEFAULT_OUTBOUND_BPF = (
-    "tcp and not (dst net 10.0.0.0/8 or dst net 172.16.0.0/12 or dst net 192.168.0.0/16)"
-)
+DEFAULT_OUTBOUND_BPF = "tcp"
 
 
 def _discover_local_ips() -> set[str]:
@@ -140,17 +138,24 @@ class LivePacketCapture:
         return flow_key
 
     def ingest_scapy_packet(self, pkt: Any) -> Optional[str]:
-        """Adapter converting a live Scapy IP/TCP packet into internal flow ingestion."""
+        """Adapter converting a live Scapy IPv4/IPv6 TCP packet into internal flow ingestion."""
         try:
             from scapy.layers.inet import IP, TCP  # type: ignore[import-untyped]
+            from scapy.layers.inet6 import IPv6  # type: ignore[import-untyped]
             from scapy.packet import Raw  # type: ignore[import-untyped]
         except ImportError:
             return None
 
-        if not (pkt.haslayer(IP) and pkt.haslayer(TCP)):
+        if not pkt.haslayer(TCP):
             return None
 
-        ip_layer = pkt[IP]
+        if pkt.haslayer(IP):
+            ip_layer = pkt[IP]
+        elif pkt.haslayer(IPv6):
+            ip_layer = pkt[IPv6]
+        else:
+            return None
+
         tcp_layer = pkt[TCP]
         raw_payload = bytes(pkt[Raw].load) if pkt.haslayer(Raw) else b""
         ts = float(getattr(pkt, "time", 0.0) or time.time())
@@ -193,15 +198,20 @@ class LivePacketCapture:
             logger.error("Scapy is required for live capture: %s", exc)
             return False
 
-        self._sniffer = AsyncSniffer(
-            iface=iface,
-            filter=self.bpf_filter,
-            prn=self.ingest_scapy_packet,
-            store=False,
-        )
-        self._sniffer.start()
-        logger.info("Live packet capture started (iface=%s, filter=%s)", iface or "default", self.bpf_filter)
-        return True
+        try:
+            self._sniffer = AsyncSniffer(
+                iface=iface,
+                filter=self.bpf_filter,
+                prn=self.ingest_scapy_packet,
+                store=False,
+            )
+            self._sniffer.start()
+            logger.info("Live packet capture started (iface=%s, filter=%s)", iface or "default", self.bpf_filter)
+            return True
+        except Exception as exc:
+            self._sniffer = None
+            logger.warning("Live packet capture unavailable (iface=%s): %s", iface or "default", exc)
+            return False
 
     def stop(self) -> None:
         """Stops asynchronous packet capture cleanly."""

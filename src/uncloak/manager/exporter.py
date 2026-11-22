@@ -5,9 +5,10 @@ Formats alerts into Syslog CEF (RFC 5424), STIX 2.1 JSON, and Sigma detection ru
 
 from __future__ import annotations
 
-import json
 import time
 from typing import Any
+
+from uncloak import __version__
 
 
 class SiemExporter:
@@ -20,8 +21,8 @@ class SiemExporter:
         Standard format for Splunk, Wazuh, and Micro Focus ArcSight.
         """
         device_vendor = "Uncloak"
-        device_product = "BeaconHunter"
-        device_version = "0.1.0"
+        device_product = "Uncloak"
+        device_version = __version__
         device_event_class_id = "C2_BEACON_DETECTED"
         name = "High-Confidence C2 Beaconing Channel Isolated"
         severity = "10" if alert.get("threat_score", 0.0) >= 0.85 else "7"
@@ -75,6 +76,7 @@ class SiemExporter:
         """
         process_name = alert.get("process_name", "malicious.exe")
         remote_ip = alert.get("remote_ip", "193.26.158.114")
+        remote_port = int(alert.get("remote_port", 443))
 
         return f"""title: Automated C2 Eviction - {process_name}
 id: {alert.get('process_guid', 'uncloak-auto-rule')}
@@ -91,7 +93,7 @@ detection:
     selection:
         Image|endswith: '\\{process_name}'
         DestinationIp: '{remote_ip}'
-        DestinationPort: 443
+        DestinationPort: {remote_port}
     condition: selection
 falsepositives:
     - Unknown

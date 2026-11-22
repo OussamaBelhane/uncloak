@@ -25,6 +25,7 @@ for _scapy_log in ("scapy", "scapy.runtime", "scapy.loading", "scapy.interactive
 
 from scapy.layers.dns import DNS, DNSRR  # type: ignore[import-untyped]
 from scapy.layers.inet import IP, TCP, UDP  # type: ignore[import-untyped]
+from scapy.layers.inet6 import IPv6  # type: ignore[import-untyped]
 from scapy.utils import PcapReader  # type: ignore[import-untyped]
 
 from uncloak.capture.burst import BurstAggregator
@@ -66,16 +67,20 @@ def analyze_pcap_detailed(
     flow_sni: dict[str, str] = {}
     flow_aggregators: dict[str, BurstAggregator] = {}
     flow_meta: dict[str, dict[str, Any]] = {}
+    syn_initiators: dict[frozenset[tuple[str, int]], tuple[str, int, str, int]] = {}
 
     with PcapReader(pcap_path) as pcap_reader:
         for pkt in pcap_reader:
-            if not pkt.haslayer(IP):
+            if pkt.haslayer(IP):
+                ip_layer = pkt[IP]
+            elif pkt.haslayer(IPv6):
+                ip_layer = pkt[IPv6]
+            else:
                 continue
 
-            ip_layer = pkt[IP]
             timestamp = float(pkt.time)
 
-            # Capture DNS A-record resolutions from UDP/53 to set raw_ip_flag accurately
+            # Capture DNS A/AAAA-record resolutions from UDP/53 to set raw_ip_flag accurately
             if pkt.haslayer(UDP) and pkt.haslayer(DNS):
                 dns = pkt[DNS]
                 if dns.qr == 1 and dns.ancount > 0 and dns.qd:
@@ -83,7 +88,7 @@ def analyze_pcap_detailed(
                         qname = dns.qd.qname.decode("utf-8", errors="ignore").rstrip(".")
                         for i in range(dns.ancount):
                             rr = dns.an[i]
-                            if isinstance(rr, DNSRR) and rr.type == 1:
+                            if isinstance(rr, DNSRR) and rr.type in (1, 28):
                                 resolved_ip = str(rr.rdata)
                                 if qname and resolved_ip:
                                     dns_ip_to_domain[resolved_ip] = qname
@@ -102,8 +107,17 @@ def analyze_pcap_detailed(
             raw_payload = bytes(tcp_layer.payload) if tcp_layer.payload else b""
             payload_len = len(raw_payload)
 
-            # Canonical flow representation (client -> server service port)
-            if src_port > dst_port:
+            # Track true TCP initiator on pure SYN (SYN=0x02 without ACK=0x10)
+            tcp_flags = int(tcp_layer.flags)
+            conn_pair = frozenset(((src_ip, src_port), (dst_ip, dst_port)))
+            if (tcp_flags & 0x02) and not (tcp_flags & 0x10):
+                syn_initiators[conn_pair] = (src_ip, src_port, dst_ip, dst_port)
+
+            if conn_pair in syn_initiators:
+                client_ip, client_port, server_ip, server_port = syn_initiators[conn_pair]
+                is_outbound = (src_ip == client_ip and src_port == client_port)
+                flow_key = f"{client_ip} -> {server_ip}:{server_port}"
+            elif src_port > dst_port:
                 flow_key = f"{src_ip} -> {dst_ip}:{dst_port}"
                 client_ip, server_ip, server_port = src_ip, dst_ip, dst_port
                 is_outbound = True

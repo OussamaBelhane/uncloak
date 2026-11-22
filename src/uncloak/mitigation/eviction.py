@@ -6,10 +6,11 @@ Sends an immediate TCP RST packet and deletes the kernel TCB block without termi
 from __future__ import annotations
 
 import ctypes
+import ipaddress
+import logging
 import socket
 import struct
 import sys
-import logging
 
 logger = logging.getLogger("uncloak.mitigation.eviction")
 
@@ -32,6 +33,15 @@ def _htons(port: int) -> int:
     return ((port & 0xFF) << 8) | ((port >> 8) & 0xFF)
 
 
+def _validate_ipv4_endpoint(ip_str: str, port: int) -> bool:
+    """Validates IPv4 address and TCP port bounds before kernel eviction."""
+    try:
+        ipaddress.IPv4Address(ip_str)
+    except ValueError:
+        return False
+    return 1 <= int(port) <= 65535
+
+
 def sever_tcp_connection(
     local_ip: str,
     local_port: int,
@@ -43,6 +53,16 @@ def sever_tcp_connection(
     This instructs the Windows TCP/IP stack to send a TCP RST and flush the socket.
     Returns True on success, False otherwise.
     """
+    if not _validate_ipv4_endpoint(local_ip, local_port) or not _validate_ipv4_endpoint(remote_ip, remote_port):
+        logger.error(
+            "Invalid IPv4 TCP endpoint supplied for SetTcpEntry: %s:%s -> %s:%s",
+            local_ip,
+            local_port,
+            remote_ip,
+            remote_port,
+        )
+        return False
+
     if sys.platform != "win32":
         logger.info(
             "[POSIX SIMULATION] sever_tcp_connection %s:%d -> %s:%d (DELETE_TCB)",
@@ -55,6 +75,9 @@ def sever_tcp_connection(
 
     try:
         iphlpapi = ctypes.windll.iphlpapi  # type: ignore[attr-defined]
+        set_entry = iphlpapi.SetTcpEntry
+        set_entry.argtypes = [ctypes.POINTER(MIB_TCPROW)]
+        set_entry.restype = ctypes.c_ulong
 
         local_addr_int = struct.unpack("<L", socket.inet_aton(local_ip))[0]
         remote_addr_int = struct.unpack("<L", socket.inet_aton(remote_ip))[0]
@@ -66,7 +89,7 @@ def sever_tcp_connection(
         row.dwRemoteAddr = remote_addr_int
         row.dwRemotePort = _htons(remote_port)
 
-        res = iphlpapi.SetTcpEntry(ctypes.byref(row))
+        res = set_entry(ctypes.byref(row))
         if res == 0:
             logger.warning(
                 "Successfully evicted TCP socket %s:%d -> %s:%d via SetTcpEntry",
