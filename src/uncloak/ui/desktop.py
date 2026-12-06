@@ -21,7 +21,7 @@ from uncloak import __version__
 from uncloak.core.policy import PolicyManager
 from uncloak.manager.fleet import FleetManager
 from uncloak.ui.cockpit import FlowEntry, export_telemetry_json
-from uncloak.ui.layout import CockpitState
+from uncloak.ui.layout import CockpitState, flow_top_contributors
 
 _LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 _MAX_POST_BODY_BYTES = 4 * 1024 * 1024
@@ -97,6 +97,9 @@ class CockpitDataManager:
                     "iat_iqr_ratio": getattr(f, "iat_iqr_ratio", "0.142 (Low Dispersion)" if f.is_threat else "0.920 (Wide Variance)"),
                     "bowley_skew": getattr(f, "bowley_skew", "+0.03 (Symmetric)" if f.is_threat else "+0.48 (Pareto Tail)"),
                     "conn_per_burst": getattr(f, "conn_per_burst", "1.00 (Persistent Socket)" if f.is_threat else "1.40 (HTTP/2 Pool)"),
+                    "top_contributors": [
+                        {"feature": name, "contribution": value} for name, value in flow_top_contributors(f)
+                    ],
                 })
 
             top_threat = next((f for f in flows if f.is_threat and not f.is_severed), None)
@@ -115,6 +118,10 @@ class CockpitDataManager:
                     "event": "EID 9002 (Mitigated)" if top_threat.is_severed else "EID 9001 Dispatched",
                     "threat_score": top_threat.threat_score,
                     "is_severed": top_threat.is_severed,
+                    "top_contributors": [
+                        {"feature": name, "contribution": value}
+                        for name, value in flow_top_contributors(top_threat)
+                    ],
                 }
 
             hosts_list = []
@@ -193,6 +200,7 @@ class CockpitDataManager:
                 "version": f"v{__version__}",
                 "active_tab": self.active_tab,
                 "fleet_summary": fleet_summary,
+                "fleet_hosts": self.fleet.get_host_summaries(),
                 "hosts": hosts_list,
                 "campaigns": campaigns_list,
                 "policies": self.policy_manager.state,
@@ -371,6 +379,8 @@ class UncloakHTTPHandler(BaseHTTPRequestHandler):
                 self.send_json(summary)
             elif parsed.path == "/api/policies":
                 self.send_json(DATA_MANAGER.policy_manager.state)
+            elif parsed.path == "/api/fleet/hosts":
+                self.send_json(DATA_MANAGER.fleet.get_host_summaries())
             elif parsed.path == "/favicon.ico":
                 self.send_response(204)
                 self.end_headers()
@@ -2213,7 +2223,7 @@ def get_cockpit_html(initial_payload: dict[str, Any] | None = None) -> str:
           <div class="kpi-card ok">
             <div class="kpi-label"><span>Contained / Stale Agents</span><span>WFP Policy</span></div>
             <div class="kpi-value ok" id="kpi-muted-hosts">0</div>
-            <div class="kpi-sub">Active isolation or muted telemetry states</div>
+            <div class="kpi-sub" id="kpi-muted-sub">Active isolation or muted telemetry states</div>
           </div>
         </div>
 
@@ -3781,6 +3791,13 @@ crcSalt = <SOURCE>
     document.getElementById('kpi-total-hosts').innerText = summary.total_hosts || hosts.length;
     document.getElementById('kpi-total-sockets').innerText = summary.total_sockets || 0;
     document.getElementById('kpi-muted-hosts').innerText = summary.muted_hosts || hosts.filter(h => h.is_isolated || h.status === 'MUTED').length;
+    const fleetHosts = stateData.fleet_hosts;
+    if (fleetHosts) {
+      const discNames = (fleetHosts.disconnected || []).slice(0, 3).map(h => h.hostname).join(', ');
+      document.getElementById('kpi-muted-sub').innerText =
+        `${fleetHosts.active_count} active \u2022 ${fleetHosts.disconnected_count} disconnected` +
+        (discNames ? ` (${discNames}${fleetHosts.disconnected_count > 3 ? ', \u2026' : ''})` : '');
+    }
 
     // Priority Threat Strip
     const threatHosts = hosts.filter(h => h.threat_level === 'CRITICAL' || h.threat_level === 'HIGH');
@@ -4540,6 +4557,17 @@ crcSalt = <SOURCE>
     document.getElementById('drawer-title').innerText = `${flow.process_name} (PID ${flow.pid})`;
     document.getElementById('drawer-subtitle').innerText = `${hName} (${hIp}) \u2192 ${flow.dst_ip}:${flow.dst_port}`;
 
+    const FEATURE_LABELS = {
+      n_bursts: 'Burst Count', iat_median: 'Sleep Interval', iat_mad_ratio: 'IAT MAD Ratio',
+      iat_iqr_ratio: 'IAT IQR Ratio', iat_bowley_skew: 'IAT Bowley Skew', size_out_median: 'Outbound Size',
+      size_in_median: 'Inbound Size', size_mad_ratio: 'Payload Size MAD', conn_per_burst: 'Conn / Burst',
+      raw_ip_flag: 'Raw IP (No DNS)', proc_signed: 'Process Signature', proc_path_class: 'Binary Path Class'
+    };
+    const top3 = (isThreat && Array.isArray(flow.top_contributors)) ? flow.top_contributors.slice(0, 3) : [];
+    const top3Html = top3.length === 0 ? '' : `
+        <div style="font-size: 11.5px; color: var(--text-muted); margin-top: 4px;">ML Top-3 Contributing Features (threat score &ge; 70%):</div>
+        ${top3.map((c, i) => `<div class="kv-row"><span class="kv-label">#${i + 1} ${escHtml(FEATURE_LABELS[c.feature] || c.feature)}</span><span class="kv-val mono" style="color: var(--crit-text); font-weight: 600;">${Number(c.contribution) >= 0 ? '+' : ''}${Number(c.contribution).toFixed(2)}</span></div>`).join('')}`;
+
     const dots = Array.from({ length: 14 }, (_, idx) => {
       if (flow.is_severed && idx > 9) return '<div class="cadence-dot"></div>';
       return `<div class="cadence-dot ${isThreat ? 'pulse' : 'ok'}"></div>`;
@@ -4565,6 +4593,7 @@ crcSalt = <SOURCE>
         <div class="kv-row"><span class="kv-label">IAT MAD Ratio</span><span class="kv-val mono">${escHtml(madText)}</span></div>
         <div class="kv-row"><span class="kv-label">Bowley Skew</span><span class="kv-val mono">${escHtml(flow.bowley_skew || '+0.03 (Symmetric)')}</span></div>
         <div class="kv-row"><span class="kv-label">JA4 Client Hash</span><span class="kv-val mono">${escHtml(ja4Text)}</span></div>
+        ${top3Html}
         <div style="font-size: 11.5px; color: var(--text-muted); margin-top: 2px;">Observed Periodic Burst Cadence (14-Burst Rolling Window):</div>
         <div class="cadence-strip">${dots}</div>
       </div>

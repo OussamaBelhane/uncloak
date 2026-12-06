@@ -668,6 +668,7 @@ class FleetManager:
                     iat_iqr_ratio="0.118 (Low Dispersion)",
                     bowley_skew="+0.02 (Symmetric Sleep)",
                     conn_per_burst="1.00 (Keep-Alive Tunnel)",
+                    features_v1={"n_bursts": 14.0, "iat_median": 15.0, "iat_mad_ratio": 0.073, "iat_iqr_ratio": 0.12, "iat_bowley_skew": -0.04, "size_out_median": 1200.0, "size_in_median": 3400.0, "size_mad_ratio": 0.04, "conn_per_burst": 1.0, "raw_ip_flag": 0.0, "proc_signed": 0.0, "proc_path_class": 0.0},
                 ),
             ],
             "host-ws-eng-04": [
@@ -713,6 +714,7 @@ class FleetManager:
                     iat_iqr_ratio="0.142 (Low Dispersion)",
                     bowley_skew="+0.03 (Symmetric Loop)",
                     conn_per_burst="1.00 (Persistent Socket)",
+                    features_v1={"n_bursts": 14.0, "iat_median": 8.4, "iat_mad_ratio": 0.095, "iat_iqr_ratio": 0.142, "iat_bowley_skew": 0.03, "size_out_median": 512.0, "size_in_median": 1280.0, "size_mad_ratio": 0.02, "conn_per_burst": 0.07, "raw_ip_flag": 1.0, "proc_signed": 0.0, "proc_path_class": 1.0},
                 ),
             ],
             "host-remote-sales-10": [
@@ -758,6 +760,7 @@ class FleetManager:
                     iat_iqr_ratio="0.118 (Low Dispersion)",
                     bowley_skew="+0.02 (Symmetric Sleep)",
                     conn_per_burst="1.00 (Keep-Alive Tunnel)",
+                    features_v1={"n_bursts": 14.0, "iat_median": 15.0, "iat_mad_ratio": 0.073, "iat_iqr_ratio": 0.12, "iat_bowley_skew": -0.04, "size_out_median": 1200.0, "size_in_median": 3400.0, "size_mad_ratio": 0.04, "conn_per_burst": 1.0, "raw_ip_flag": 0.0, "proc_signed": 1.0, "proc_path_class": 0.0},
                 ),
             ],
         }
@@ -806,6 +809,53 @@ class FleetManager:
                 "active_campaigns": active_campaigns,
                 "heartbeat_status": hb_status,
                 "siem_stream": "NDJSON Active (Wazuh / Splunk Forwarder)",
+            }
+
+    HEARTBEAT_TIMEOUT_SEC = 45.0
+
+    def get_host_summaries(self) -> dict[str, Any]:
+        """
+        Active vs disconnected endpoint summaries for the Fleet Manager view.
+
+        A host is *disconnected* when its agent is MUTED or has not sent a heartbeat for
+        more than ``HEARTBEAT_TIMEOUT_SEC`` seconds (demo hosts are always considered live).
+        """
+        with self.lock:
+            now = time.time()
+            active: list[dict[str, Any]] = []
+            disconnected: list[dict[str, Any]] = []
+            for host_id, h in self.hosts.items():
+                age = max(0.0, now - h.last_heartbeat)
+                stale = host_id not in self._demo_online_host_ids and age > self.HEARTBEAT_TIMEOUT_SEC
+                is_disconnected = stale or h.status == "MUTED"
+                entry = {
+                    "host_id": host_id,
+                    "hostname": h.hostname,
+                    "ip_address": h.ip_address,
+                    "subnet": h.subnet,
+                    "agent_version": h.agent_version,
+                    "status": "DISCONNECTED" if is_disconnected else h.status,
+                    "seconds_since_heartbeat": int(age),
+                    "threat_level": h.threat_level,
+                    "threat_score": round(float(h.threat_score), 4),
+                    "active_sockets": h.active_sockets_count,
+                    "isolated_beacons": h.isolated_beacons_count,
+                }
+                (disconnected if is_disconnected else active).append(entry)
+
+            def _rank(e: dict[str, Any]) -> tuple[float, str]:
+                return (-e["threat_score"], e["hostname"])
+
+            active.sort(key=_rank)
+            disconnected.sort(key=lambda e: (-e["seconds_since_heartbeat"], e["hostname"]))
+            return {
+                "total": len(active) + len(disconnected),
+                "active_count": len(active),
+                "disconnected_count": len(disconnected),
+                "high_risk_active": sum(1 for e in active if e["threat_score"] >= 0.70),
+                "active": active,
+                "disconnected": disconnected,
+                "generated_at": int(now),
             }
 
     def sever_host_socket(self, host_id: str, pid: int) -> bool:

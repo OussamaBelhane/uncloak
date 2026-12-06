@@ -49,9 +49,17 @@ def build_ocsf_detection_event(
     features_v1: Optional[dict[str, Any]] = None,
     reasons: Optional[list[str]] = None,
     containment_action: Optional[str] = None,
+    top_contributors: Optional[list[tuple[str, float]]] = None,
 ) -> dict[str, Any]:
-    """Builds an OCSF v1.1.0 Network Activity (class_uid 4001) JSON event record."""
+    """
+    Builds an OCSF v1.1.0 Network Activity (class_uid 4001) JSON event record.
+
+    High-risk events (``threat_score >= 0.70``) carry the top-3 ML contributing
+    features in ``uncloak_telemetry.top_contributors``. When the caller does not
+    pass them, they are derived from ``features_v1`` with the runtime C2Predictor.
+    """
     now_epoch = time.time()
+    contributors = _resolve_top_contributors(threat_score, features_v1, top_contributors)
     iso_ts = datetime.fromtimestamp(now_epoch, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     sev_map = {
@@ -130,9 +138,36 @@ def build_ocsf_detection_event(
             "c2_framework": c2_framework,
             "containment_action": containment_action or ("SetTcpEntry(DELETE_TCB) + netsh advfirewall" if is_containment else "Pending Analyst / SOAR"),
             "detection_reasons": reasons or [],
+            "top_contributors": [
+                {"feature": name, "contribution": round(float(value), 4)} for name, value in contributors
+            ],
             "features_v1": features_v1 or {},
         },
     }
+
+
+HIGH_RISK_EXPORT_THRESHOLD = 0.70
+
+
+def _resolve_top_contributors(
+    threat_score: float,
+    features_v1: Optional[dict[str, Any]],
+    top_contributors: Optional[list[tuple[str, float]]],
+) -> list[tuple[str, float]]:
+    """Top-3 explanation for high-risk events (empty list below the alert threshold)."""
+    if float(threat_score) < HIGH_RISK_EXPORT_THRESHOLD:
+        return []
+    if top_contributors:
+        return [(str(n), float(v)) for n, v in top_contributors[:3]]
+    if not features_v1:
+        return []
+    try:
+        from uncloak.detection.model import explain_prediction
+
+        return explain_prediction(features_v1)
+    except Exception as exc:  # explanation must never block alert dispatch
+        logger.debug("Top-3 explanation unavailable: %s", exc)
+        return []
 
 
 def emit_windows_event_log(
@@ -283,6 +318,13 @@ def render_service_console_preview(
         left_col.append("EID 9001 (C2 Detected) + EID 9002 (TCB Severed)\n", style="#38bdf8")
         left_col.append("Telemetry : ", style="#94a3b8")
         left_col.append("12-Dim FlowFeaturesV1 + JA4 + ProcessGuid", style="#cbd5e1")
+        top3 = ev0.get("uncloak_telemetry", {}).get("top_contributors") or []
+        if top3:
+            left_col.append("\nML Top-3  : ", style="#94a3b8")
+            left_col.append(
+                " | ".join(f"{c['feature']} ({c['contribution']:+.2f})" for c in top3[:3]),
+                style="bold #fbbf24",
+            )
 
         ndjson_base = os.path.basename(ndjson_path)
         compact_sample = json.dumps(

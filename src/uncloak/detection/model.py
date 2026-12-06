@@ -1,6 +1,13 @@
 """
 C2 Classification & Explainability Engine for Uncloak (Feature Schema v1).
-Evaluates frozen 12-feature FlowFeaturesV1 vectors using loaded JSON/ML weights or calibrated v1 heuristics.
+Evaluates frozen 12-feature FlowFeaturesV1 vectors using, in order of preference:
+
+  1. an ONNX model (calibrated Random Forest, ``c2_model_v1.onnx``) via onnxruntime,
+  2. safe JSON linear weights (``c2_model_v1.json``, StandardScaler folded in),
+  3. the calibrated v1 statistical heuristics (no model file available).
+
+Model files are never unpickled. ``explain_prediction`` returns the top-3 features
+pushing a flow towards the C2 verdict.
 """
 
 from __future__ import annotations
@@ -8,6 +15,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+import os
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Optional, Union
@@ -35,6 +43,38 @@ FEATURE_NAMES_V1 = [
 
 # Legacy alias preserved for backward compatibility
 FEATURE_NAMES = FEATURE_NAMES_V1
+
+# Heavy-tailed features compressed with log1p before ML scoring (shared with train.py)
+LOG1P_FEATURES = [
+    "n_bursts",
+    "iat_median",
+    "iat_iqr_ratio",
+    "size_out_median",
+    "size_in_median",
+    "conn_per_burst",
+]
+
+# Threat score from which an alert is "high risk" and gets top-3 explanations in the SOC UI
+HIGH_RISK_THRESHOLD = 0.70
+
+# Environment variable that points the runtime at a trained model (.onnx or .json)
+MODEL_PATH_ENV = "UNCLOAK_MODEL_PATH"
+
+# Typical benign window (raw units) used as occlusion baseline when no model baseline exists
+DEFAULT_BENIGN_BASELINE: dict[str, float] = {
+    "n_bursts": 14.0,
+    "iat_median": 6.0,
+    "iat_mad_ratio": 0.65,
+    "iat_iqr_ratio": 1.3,
+    "iat_bowley_skew": 0.6,
+    "size_out_median": 900.0,
+    "size_in_median": 2400.0,
+    "size_mad_ratio": 0.5,
+    "conn_per_burst": 1.4,
+    "raw_ip_flag": 0.0,
+    "proc_signed": 1.0,
+    "proc_path_class": 0.0,
+}
 
 
 def _to_feature_dict(features: Union[FlowFeaturesV1, dict[str, Any]]) -> dict[str, float]:
@@ -69,26 +109,105 @@ class C2Predictor:
 
     def __init__(self, model_path: Optional[Union[Path, str]] = None) -> None:
         if model_path is None:
-            self.model_path = Path(__file__).resolve().parent / "c2_model_v1.json"
+            env_path = os.environ.get(MODEL_PATH_ENV, "").strip()
+            if env_path:
+                self.model_path = Path(env_path)
+            else:
+                self.model_path = Path(__file__).resolve().parent / "c2_model_v1.json"
         else:
             self.model_path = Path(model_path)
 
-        self.model: Optional[Any] = None
+        self.model: Optional[Any] = None  # onnxruntime.InferenceSession when an ONNX model is loaded
         self.weights: Optional[dict[str, Any]] = None
+        self.backend: str = "heuristic"
+        self.transforms: dict[str, str] = {}
+        self.baseline_raw: dict[str, float] = dict(DEFAULT_BENIGN_BASELINE)
+        self.metadata: dict[str, Any] = {}
+        self._onnx_input: str = ""
         self._load_model()
 
+    # ------------------------------------------------------------------
+    # Model loading (zero pickle)
+    # ------------------------------------------------------------------
     def _load_model(self) -> None:
-        """Loads safe JSON model weights if present (zero unsafe pickle deserialization)."""
-        if self.model_path.exists() and self.model_path.suffix.lower() == ".json":
-            try:
-                with open(self.model_path, "r", encoding="utf-8") as f:
-                    self.weights = json.load(f)
-                logger.info("Loaded C2 JSON model weights from %s", self.model_path)
+        """Loads ONNX (preferred) or safe JSON weights; falls back to the heuristic engine."""
+        path = self.model_path
+        suffix = path.suffix.lower()
+        if suffix == ".onnx":
+            if path.exists() and self._load_onnx(path):
                 return
-            except Exception as exc:
-                logger.warning("Failed reading JSON weights at %s: %s", self.model_path, exc)
+            json_sibling = path.with_suffix(".json")
+            if json_sibling.exists() and self._load_json(json_sibling):
+                logger.info("ONNX unavailable, using JSON fallback weights at %s", json_sibling)
+                return
+        elif suffix == ".json" and path.exists() and self._load_json(path):
+            return
 
         logger.info("Operating with calibrated Feature Schema v1 statistical beacon engine.")
+
+    def _load_json(self, path: Path) -> bool:
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                weights = json.load(f)
+            coef = weights.get("coef")
+            if not isinstance(coef, list) or len(coef) != len(FEATURE_NAMES_V1):
+                raise ValueError("coef must be a list of 12 floats")
+            names = weights.get("feature_names", FEATURE_NAMES_V1)
+            if list(names) != FEATURE_NAMES_V1:
+                raise ValueError("feature_names do not match Feature Schema v1")
+        except Exception as exc:
+            logger.warning("Failed reading JSON weights at %s: %s", path, exc)
+            return False
+        self.weights = weights
+        self.transforms = dict(weights.get("transforms", {}))
+        self._set_baseline(weights.get("baseline"))
+        self.metadata = {k: v for k, v in weights.items() if k not in ("coef", "intercept", "baseline")}
+        self.backend = "json"
+        self.model_path = path
+        logger.info("Loaded C2 JSON model weights from %s", path)
+        return True
+
+    def _load_onnx(self, path: Path) -> bool:
+        try:
+            import onnxruntime as ort  # optional dependency
+        except ImportError:
+            logger.warning("onnxruntime not installed: cannot load %s", path)
+            return False
+        try:
+            sess = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
+            meta = dict(sess.get_modelmeta().custom_metadata_map)
+            names = json.loads(meta.get("feature_names", json.dumps(FEATURE_NAMES_V1)))
+            if list(names) != FEATURE_NAMES_V1:
+                raise ValueError("ONNX feature_names do not match Feature Schema v1")
+        except Exception as exc:
+            logger.warning("Failed loading ONNX model at %s: %s", path, exc)
+            return False
+        self.model = sess
+        self._onnx_input = sess.get_inputs()[0].name
+        self.transforms = json.loads(meta.get("transforms", "{}"))
+        self._set_baseline(json.loads(meta["baseline"]) if "baseline" in meta else None)
+        self.metadata = meta
+        self.backend = "onnx"
+        self.model_path = path
+        logger.info("Loaded C2 ONNX model from %s", path)
+        return True
+
+    def _set_baseline(self, baseline_transformed: Optional[list[float]]) -> None:
+        """Stores the benign baseline in raw units (inverse of the training transforms)."""
+        if not baseline_transformed or len(baseline_transformed) != len(FEATURE_NAMES_V1):
+            return
+        raw: dict[str, float] = {}
+        for name, v in zip(FEATURE_NAMES_V1, baseline_transformed, strict=True):
+            raw[name] = float(math.expm1(v)) if self.transforms.get(name) == "log1p" else float(v)
+        self.baseline_raw = raw
+
+    def _transform(self, matrix: np.ndarray) -> np.ndarray:
+        """Applies the training-time feature transforms (log1p on heavy-tailed columns)."""
+        out = np.array(matrix, dtype=np.float64, copy=True)
+        for j, name in enumerate(FEATURE_NAMES_V1):
+            if self.transforms.get(name) == "log1p":
+                out[:, j] = np.log1p(np.clip(out[:, j], 0.0, None))
+        return out
 
     def predict_v1(
         self,
@@ -102,10 +221,7 @@ class C2Predictor:
         f = _to_feature_dict(features)
         vector = np.array([[f[name] for name in FEATURE_NAMES_V1]], dtype=np.float32)
 
-        if self.weights is not None:
-            proba = self._score_from_json_weights(vector[0])
-        else:
-            proba = self._calibrated_v1_score(f, host_context_known=host_context_known)
+        proba = self._score_matrix(vector, host_context_known=host_context_known)[0]
 
         if proba >= 0.88:
             level = "CRITICAL"
@@ -121,6 +237,11 @@ class C2Predictor:
             is_c2 = False
 
         reasons, profile_hint, mitre_technique = self._explain_v1(f, proba, host_context_known)
+        top_contributors = (
+            self.explain_prediction(f, host_context_known=host_context_known)
+            if proba >= HIGH_RISK_THRESHOLD
+            else []
+        )
 
         return {
             "threat_score": round(proba, 4),
@@ -129,6 +250,8 @@ class C2Predictor:
             "c2_profile_hint": profile_hint,
             "mitre_technique": mitre_technique,
             "top_features": reasons,
+            "top_contributors": top_contributors,
+            "model_backend": self.backend,
             "feature_vector_v1": f,
         }
 
@@ -136,15 +259,87 @@ class C2Predictor:
         """Unified prediction entrypoint supporting both FlowFeaturesV1 and feature dicts."""
         return self.predict_v1(features)
 
+    # ------------------------------------------------------------------
+    # Scoring backends
+    # ------------------------------------------------------------------
+    def _score_matrix(self, matrix: np.ndarray, host_context_known: bool = True) -> list[float]:
+        """Scores N raw Feature Schema v1 rows with the active backend."""
+        if self.backend == "onnx" and self.model is not None:
+            try:
+                return self._score_onnx(matrix)
+            except Exception as exc:  # pragma: no cover - runtime safety net
+                logger.warning("ONNX inference failed (%s); falling back", exc)
+        if self.weights is not None:
+            return [self._score_from_json_weights(row) for row in matrix]
+        return [
+            self._calibrated_v1_score(dict(zip(FEATURE_NAMES_V1, map(float, row), strict=True)), host_context_known)
+            for row in matrix
+        ]
+
+    def _score_onnx(self, matrix: np.ndarray) -> list[float]:
+        x = self._transform(matrix).astype(np.float32)
+        outputs = self.model.run(None, {self._onnx_input: x})  # type: ignore[union-attr]
+        probs = outputs[1] if len(outputs) > 1 else outputs[0]
+        probs = np.asarray(probs)
+        col = probs[:, 1] if probs.ndim == 2 and probs.shape[1] > 1 else probs.reshape(-1)
+        return [min(0.995, max(0.001, float(p))) for p in col]
+
+    def _linear_logit(self, vec: np.ndarray) -> float:
+        coef = np.array(self.weights.get("coef", [0.0] * len(FEATURE_NAMES_V1)), dtype=np.float64)  # type: ignore[union-attr]
+        intercept = float(self.weights.get("intercept", 0.0))  # type: ignore[union-attr]
+        x = self._transform(np.asarray(vec, dtype=np.float64).reshape(1, -1))[0]
+        return float(np.dot(x, coef) + intercept)
+
     def _score_from_json_weights(self, vec: np.ndarray) -> float:
         """Evaluates a linear/calibrated JSON weight vector safely without pickle."""
         if not self.weights:
             return 0.5
-        coef = np.array(self.weights.get("coef", [0.0] * len(FEATURE_NAMES_V1)), dtype=np.float32)
-        intercept = float(self.weights.get("intercept", 0.0))
-        z = float(np.dot(vec, coef) + intercept)
+        z = self._linear_logit(vec)
         proba = 1.0 / (1.0 + math.exp(-max(-20.0, min(20.0, z))))
         return min(0.995, max(0.001, proba))
+
+    # ------------------------------------------------------------------
+    # Per-alert explainability
+    # ------------------------------------------------------------------
+    def explain_prediction(
+        self,
+        features: Union[FlowFeaturesV1, dict[str, Any]],
+        top_k: int = 3,
+        host_context_known: bool = True,
+    ) -> list[tuple[str, float]]:
+        """
+        Returns the ``top_k`` features pushing this flow towards the C2 verdict,
+        as ``(feature_name, contribution)`` sorted by decreasing contribution.
+
+        * JSON linear model: exact contribution ``coef_i * (t(x_i) - baseline_i)`` in logit units.
+        * ONNX / heuristic: two-sided occlusion against a benign baseline window
+          (threat-score points gained because of feature ``i``).
+        """
+        f = _to_feature_dict(features)
+        x = np.array([f[name] for name in FEATURE_NAMES_V1], dtype=np.float64)
+
+        if self.backend == "json" and self.weights is not None:
+            coef = np.array(self.weights["coef"], dtype=np.float64)
+            base = self._transform(np.array([[self.baseline_raw[n] for n in FEATURE_NAMES_V1]]))[0]
+            contrib = coef * (self._transform(x.reshape(1, -1))[0] - base)
+        else:
+            # Two-sided occlusion (cheap Shapley approximation): average of the score lost when
+            # feature i is reset to baseline and the score gained when only feature i is set
+            # on the baseline. Robust to the threshold rules of the heuristic engine.
+            base = np.array([self.baseline_raw[n] for n in FEATURE_NAMES_V1], dtype=np.float64)
+            n = len(FEATURE_NAMES_V1)
+            rows = np.empty((2 * n + 2, n), dtype=np.float64)
+            rows[0], rows[1] = x, base
+            for j in range(n):
+                rows[2 + j] = x
+                rows[2 + j, j] = base[j]
+                rows[2 + n + j] = base
+                rows[2 + n + j, j] = x[j]
+            sc = np.array(self._score_matrix(rows, host_context_known=host_context_known))
+            contrib = 0.5 * ((sc[0] - sc[2 : 2 + n]) + (sc[2 + n :] - sc[1]))
+
+        order = np.argsort(-contrib, kind="stable")
+        return [(FEATURE_NAMES_V1[j], round(float(contrib[j]), 4)) for j in order[:top_k]]
 
     def _calibrated_v1_score(self, f: dict[str, float], host_context_known: bool = True) -> float:
         """
@@ -287,3 +482,14 @@ class C2Predictor:
             mitre = "T1071.001 (Web Protocols)"
 
         return reasons, hint, mitre
+
+
+_DEFAULT_PREDICTOR: Optional[C2Predictor] = None
+
+
+def explain_prediction(features: Union[FlowFeaturesV1, dict[str, Any]]) -> list[tuple[str, float]]:
+    """Top-3 contributing features for one flow, using the default runtime predictor."""
+    global _DEFAULT_PREDICTOR
+    if _DEFAULT_PREDICTOR is None:
+        _DEFAULT_PREDICTOR = C2Predictor()
+    return _DEFAULT_PREDICTOR.explain_prediction(features)

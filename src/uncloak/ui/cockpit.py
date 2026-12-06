@@ -16,7 +16,13 @@ from rich.live import Live
 from uncloak.attribution.identity import classify_path, generate_process_guid, get_file_sha256
 from uncloak.attribution.trust import verify_authenticode
 from uncloak.mitigation.eviction import sever_tcp_connection
-from uncloak.ui.layout import CockpitState, FlowEntry, build_cockpit_layout, get_visible_flows
+from uncloak.ui.layout import (
+    CockpitState,
+    FlowEntry,
+    build_cockpit_layout,
+    flow_top_contributors,
+    get_visible_flows,
+)
 
 
 def collect_live_host_flows(limit: int = 32) -> list[FlowEntry]:
@@ -171,6 +177,7 @@ def get_demo_flows() -> list[FlowEntry]:
             iat_iqr_ratio="0.142 (Low Dispersion)",
             bowley_skew="+0.03 (Symmetric Loop)",
             conn_per_burst="1.00 (Persistent Socket)",
+            features_v1={"n_bursts": 14.0, "iat_median": 8.4, "iat_mad_ratio": 0.095, "iat_iqr_ratio": 0.142, "iat_bowley_skew": 0.03, "size_out_median": 512.0, "size_in_median": 1280.0, "size_mad_ratio": 0.02, "conn_per_burst": 0.07, "raw_ip_flag": 1.0, "proc_signed": 0.0, "proc_path_class": 1.0},
         ),
         FlowEntry(
             flow_id="f2",
@@ -214,6 +221,7 @@ def get_demo_flows() -> list[FlowEntry]:
             iat_iqr_ratio="0.068 (Tight Cadence)",
             bowley_skew="-0.01 (Uniform Timer)",
             conn_per_burst="1.00 (Persistent Socket)",
+            features_v1={"n_bursts": 14.0, "iat_median": 60.0, "iat_mad_ratio": 0.04, "iat_iqr_ratio": 0.07, "iat_bowley_skew": 0.05, "size_out_median": 768.0, "size_in_median": 2100.0, "size_mad_ratio": 0.05, "conn_per_burst": 1.0, "raw_ip_flag": 0.0, "proc_signed": 1.0, "proc_path_class": 0.0},
         ),
         FlowEntry(
             flow_id="f3",
@@ -257,6 +265,7 @@ def get_demo_flows() -> list[FlowEntry]:
             iat_iqr_ratio="0.115 (Periodic Pipe)",
             bowley_skew="+0.08 (Right-Tail Burst)",
             conn_per_burst="1.00 (Session Multiplexed)",
+            features_v1={"n_bursts": 16.0, "iat_median": 4.0, "iat_mad_ratio": 0.073, "iat_iqr_ratio": 0.11, "iat_bowley_skew": 0.02, "size_out_median": 1400.0, "size_in_median": 900.0, "size_mad_ratio": 0.06, "conn_per_burst": 1.0, "raw_ip_flag": 1.0, "proc_signed": 1.0, "proc_path_class": 0.0},
         ),
         FlowEntry(
             flow_id="f4",
@@ -528,6 +537,10 @@ def export_telemetry_json(state: CockpitState, target_flow: Optional[FlowEntry] 
                 "is_severed": target_flow.is_severed,
                 "detection_reasons": target_flow.detection_reasons,
                 "heuristic_signals": target_flow.heuristic_signals,
+                "top_contributors": [
+                    {"feature": name, "contribution": value}
+                    for name, value in flow_top_contributors(target_flow)
+                ],
             },
         }
     else:

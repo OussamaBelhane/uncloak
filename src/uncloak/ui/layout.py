@@ -5,7 +5,7 @@ Zero AI emojis, zero column wrapping, and pixel-perfect monospace alignment.
 """
 
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Any, Optional
 
 from rich import box
 from rich.console import RenderableType
@@ -59,6 +59,59 @@ class FlowEntry:
     iat_iqr_ratio: str = "0.142 (Low Dispersion)"
     bowley_skew: str = "+0.03 (Symmetric)"
     conn_per_burst: str = "1.00 (Persistent Socket)"
+    # Raw Feature Schema v1 vector (when known) and ML top-3 explanation for high-risk alerts
+    features_v1: Optional[dict[str, float]] = None
+    top_contributors: list[tuple[str, float]] = field(default_factory=list)
+
+
+HIGH_RISK_UI_THRESHOLD = 0.70
+
+# Short, analyst-readable labels for Feature Schema v1 fields
+FEATURE_LABELS: dict[str, str] = {
+    "n_bursts": "Burst Count",
+    "iat_median": "Sleep Interval",
+    "iat_mad_ratio": "IAT MAD Ratio",
+    "iat_iqr_ratio": "IAT IQR Ratio",
+    "iat_bowley_skew": "IAT Bowley Skew",
+    "size_out_median": "Outbound Size",
+    "size_in_median": "Inbound Size",
+    "size_mad_ratio": "Payload Size MAD",
+    "conn_per_burst": "Conn / Burst",
+    "raw_ip_flag": "Raw IP (No DNS)",
+    "proc_signed": "Process Signature",
+    "proc_path_class": "Binary Path Class",
+}
+
+_UI_PREDICTOR: Any = None
+
+
+def flow_top_contributors(flow: FlowEntry) -> list[tuple[str, float]]:
+    """
+    Top-3 ML contributing features for a high-risk flow (threat_score >= 0.70).
+    Uses the precomputed explanation when present, otherwise explains the flow's
+    Feature Schema v1 vector with the runtime C2Predictor (cached on the flow).
+    """
+    global _UI_PREDICTOR
+    if flow.threat_score < HIGH_RISK_UI_THRESHOLD or flow.is_severed:
+        return []
+    if flow.top_contributors:
+        return flow.top_contributors[:3]
+    if not flow.features_v1:
+        return []
+    try:
+        if _UI_PREDICTOR is None:
+            from uncloak.detection.model import C2Predictor
+
+            _UI_PREDICTOR = C2Predictor()
+        flow.top_contributors = _UI_PREDICTOR.explain_prediction(flow.features_v1)
+    except Exception:
+        return []
+    return flow.top_contributors[:3]
+
+
+def format_top_contributors(contributors: list[tuple[str, float]], sep: str = " │ ") -> str:
+    """Renders [(feature, contribution), ...] as 'IAT MAD Ratio (+0.57) │ ...'."""
+    return sep.join(f"{FEATURE_LABELS.get(name, name)} ({value:+.2f})" for name, value in contributors)
 
 
 @dataclass
@@ -218,8 +271,14 @@ def render_pinned_alert(top_threat: Optional[FlowEntry], width: int = 120, threa
     l1.append("CRITICAL C2 BEACON ISOLATED", style="bold #fca5a5")
 
     r1 = Text()
-    r1.append("MITRE ATT&CK: ", style="#94a3b8")
-    r1.append("T1071.001", style="bold #f8fafc")
+    top3 = flow_top_contributors(top_threat)
+    top3_str = format_top_contributors(top3, sep=" | ") if top3 else ""
+    if top3_str and len(l1.plain) + len("ML TOP-3: ") + len(top3_str) + 2 <= inner_w:
+        r1.append("ML TOP-3: ", style="#94a3b8")
+        r1.append(top3_str, style="bold #fbbf24")
+    else:
+        r1.append("MITRE ATT&CK: ", style="#94a3b8")
+        r1.append("T1071.001", style="bold #f8fafc")
 
     sp1 = max(1, inner_w - len(l1.plain) - len(r1.plain))
     row1 = Text()
@@ -835,8 +894,14 @@ def render_dossier_modal(flow: Optional[FlowEntry], width: int = 120) -> Rendera
     c3.append("Signals : ", style="#94a3b8")
     c3.append(f"{flow.detection_reasons}\n", style="#e2e8f0")
 
-    c3.append("SIEM & Audit : ", style="#94a3b8")
-    c3.append(f"SQLite WAL #{flow.flow_id}  |  OCSF v1.1.0 NDJSON (class_uid: 4001)  |  Windows Event Log (EID 9001 / 9002)\n", style="#cbd5e1")
+    top3 = flow_top_contributors(flow)
+    if top3:
+        c3.append("ML Top-3     : ", style="#94a3b8")
+        c3.append(f"{format_top_contributors(top3)}\n", style="bold #fbbf24")
+
+    if not top3:  # keep the dossier at a fixed height: ML Top-3 replaces the static audit line
+        c3.append("SIEM & Audit : ", style="#94a3b8")
+        c3.append(f"SQLite WAL #{flow.flow_id}  |  OCSF v1.1.0 NDJSON (class_uid: 4001)  |  Windows Event Log (EID 9001 / 9002)\n", style="#cbd5e1")
 
     c3.append("Containment  : ", style="#94a3b8")
     c3.append(f"{mit_text}\n", style=mit_style)
