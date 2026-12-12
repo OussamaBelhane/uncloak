@@ -1,0 +1,56 @@
+<!--
+  Sysmon configuration for Uncloak dataset collection.
+
+  Scope is deliberately narrow. The dataset needs exactly one thing from Sysmon:
+  Event ID 3 for TCP connections, carrying Image, ProcessGuid and the 5-tuple, so
+  the offline extractor can attribute each captured flow to a process image.
+  ProcessCreate is kept as well, so a reviewer can confirm the implant was launched
+  by the expected operator action and get the parent chain for the dossier.
+
+  Sysmon semantics that shape this file:
+
+  * An event type with no rule is not logged at all, so nothing has to be disabled.
+  * An "exclude" rule always wins over an "include" rule. Writing a blanket
+    exclude to silence an event type therefore makes it impossible to re-enable
+    that type later in the same file. This configuration never uses a blanket
+    exclude for that reason.
+
+  Install on a clean guest:
+
+      sysmon64.exe -accepteula -i sysmon_config.xml
+
+  Verify:
+
+      Get-WinEvent -ListLog Microsoft-Windows-Sysmon/Operational | Select IsEnabled
+
+  The extractor depends on these fields, do not trim them:
+  UtcTime, ProcessGuid, ProcessId, Image, Protocol, SourceIp, SourcePort,
+  DestinationIp, DestinationPort, Initiated, DestinationHostname.
+-->
+<Sysmon schemaversion="4.90">
+  <HashAlgorithms>SHA256</HashAlgorithms>
+  <CheckRevocation>false</CheckRevocation>
+  <DnsLookup>false</DnsLookup>
+  <ArchiveDirectory>Sysmon</ArchiveDirectory>
+
+  <EventFiltering>
+    <!--
+      Event ID 3, TCP only. UDP is dropped because the detector models TCP
+      application bursts, and a UDP row would attribute traffic to a flow that
+      never appears in the packet capture.
+    -->
+    <RuleGroup name="uncloak-tcp-network-connect" groupRelation="and">
+      <NetworkConnect onmatch="include">
+        <Protocol condition="is">tcp</Protocol>
+      </NetworkConnect>
+    </RuleGroup>
+
+    <!--
+      Event ID 1, all process creations. Volume is a few thousand records per
+      session, which is affordable and gives the launch chain for each implant.
+    -->
+    <RuleGroup name="uncloak-process-create" groupRelation="and">
+      <ProcessCreate onmatch="include" />
+    </RuleGroup>
+  </EventFiltering>
+</Sysmon>

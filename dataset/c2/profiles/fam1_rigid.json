@@ -1,0 +1,17 @@
+{
+  "name": "fam1-rigid",
+  "family": "rigid",
+  "family_note": "Baseline: fixed 60 s sleep, no jitter, single destination, direct IP. The engine is expected to catch this.",
+  "sleep_base_s": 60.0,
+  "jitter_pct": 0.0,
+  "jitter_dist": "uniform",
+  "mad_target": null,
+  "rotation_every": 0,
+  "chaff_every": 0,
+  "schedule": "always",
+  "payload_model": "fixed",
+  "payload_bytes": 512,
+  "destinations": ["10.10.10.10:443"],
+  "transport": "https",
+  "verify_tls": false
+}

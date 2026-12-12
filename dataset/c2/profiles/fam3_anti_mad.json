@@ -1,0 +1,17 @@
+{
+  "name": "fam3-anti-mad",
+  "family": "anti_mad",
+  "family_note": "Solves the jitter width that makes iat_mad_ratio reach 0.35 while the median stays at 60 s. This is the direct inverse of the detector's core feature.",
+  "sleep_base_s": 60.0,
+  "jitter_pct": 0.0,
+  "jitter_dist": "lognormal",
+  "mad_target": 0.35,
+  "rotation_every": 0,
+  "chaff_every": 0,
+  "schedule": "always",
+  "payload_model": "fixed",
+  "payload_bytes": 480,
+  "destinations": ["10.10.10.10:443"],
+  "transport": "https",
+  "verify_tls": false
+}

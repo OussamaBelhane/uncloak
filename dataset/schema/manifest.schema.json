@@ -1,0 +1,198 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://uncloak.local/schema/manifest.schema.json",
+  "title": "Uncloak capture session manifest",
+  "description": "One manifest per captured session. It is the only source of ground truth the training pipeline trusts, so every field that changes the label or the feature semantics must be recorded here.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "session_id",
+    "label",
+    "host_id",
+    "os_family",
+    "started_utc",
+    "ended_utc",
+    "pcap",
+    "pcap_sha256",
+    "collector"
+  ],
+  "properties": {
+    "session_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{2,95}$",
+      "description": "Unique identifier, for example B3-20261215-office or C7-fam3-anti-mad-01."
+    },
+    "label": {
+      "type": "integer",
+      "enum": [0, 1],
+      "description": "0 = benign host activity, 1 = C2 implant activity."
+    },
+    "host_id": {
+      "type": "string",
+      "pattern": "^[A-Z][A-Za-z0-9]{1,15}$",
+      "description": "Stable host identifier. Folds are grouped on it, so it must never be reused across machines."
+    },
+    "os_family": {
+      "type": "string",
+      "enum": ["win10", "win11", "win-server-2022", "win-server-2025"]
+    },
+    "os_build": {
+      "type": "string",
+      "description": "Exact build, for example 19045.4894 or 22631.4249. Required to prove the corpus spans several patch levels."
+    },
+    "persona": {
+      "type": "string",
+      "enum": ["office", "developer", "sysadmin", "finance", "media", "kiosk", "mixed"]
+    },
+    "persona_variant": {
+      "type": "string",
+      "description": "Free-form tag for the workload script version that drove this session."
+    },
+    "started_utc": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "ended_utc": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "pcap": {
+      "type": "string",
+      "description": "Path or object key of the capture file, relative to the dataset root."
+    },
+    "pcap_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "pcap_bytes": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "pcap_packets": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "sysmon_csv": {
+      "type": ["string", "null"],
+      "description": "Sysmon Event ID 3 export used for process attribution, null when unavailable."
+    },
+    "proc_metadata": {
+      "type": ["string", "null"],
+      "description": "JSON image map produced by dataset/collect/proc_metadata.py."
+    },
+    "collector": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tool", "tool_version"],
+      "properties": {
+        "tool": {
+          "type": "string",
+          "enum": ["pktmon", "npcap-tshark", "dumpcap", "tcpdump"]
+        },
+        "tool_version": { "type": "string" },
+        "filter": { "type": "string" },
+        "snap_length": { "type": "integer", "minimum": 0 },
+        "interface": { "type": "string" }
+      }
+    },
+    "c2": {
+      "type": ["object", "null"],
+      "description": "Present only when label is 1. Records the exact implant configuration so per-family recall is attributable.",
+      "additionalProperties": false,
+      "required": ["framework", "family", "profile_name"],
+      "properties": {
+        "framework": {
+          "type": "string",
+          "enum": ["sliver", "cobalt-strike", "mythic", "havoc", "custom"]
+        },
+        "framework_version": { "type": "string" },
+        "family": {
+          "type": "string",
+          "enum": [
+            "rigid",
+            "uniform_jitter",
+            "anti_mad",
+            "rotation",
+            "chaff",
+            "diurnal",
+            "payload_mimicry",
+            "random_sleep",
+            "framework_default",
+            "framework_malleable"
+          ]
+        },
+        "profile_name": { "type": "string" },
+        "sleep_base_s": { "type": "number", "exclusiveMinimum": 0 },
+        "jitter_pct": { "type": "number", "minimum": 0, "maximum": 200 },
+        "transport": {
+          "type": "string",
+          "enum": ["https", "http", "mtls", "dns", "tcp", "smb", "wss"]
+        },
+        "destination_mode": {
+          "type": "string",
+          "enum": ["direct_ip", "domain", "cdn_fronted", "domain_fronted"]
+        },
+        "tls_fingerprint_mode": {
+          "type": "string",
+          "enum": ["library_default", "mimic_browser", "none"]
+        },
+        "implant_path": { "type": "string" },
+        "implant_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+      }
+    },
+    "benign": {
+      "type": ["object", "null"],
+      "description": "Present only when label is 0. Records which periodic applications were active, because they are the hard negatives.",
+      "properties": {
+        "hard_negatives": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "windows_update",
+              "defender_signature",
+              "onedrive",
+              "teams",
+              "outlook",
+              "edge_background",
+              "chrome_background",
+              "ntp",
+              "dns_keepalive",
+              "sccm_policy",
+              "intune_checkin",
+              "backup_agent",
+              "docker_pull",
+              "package_manager",
+              "siem_forwarder"
+            ]
+          }
+        },
+        "screensaver_locked": { "type": "boolean" },
+        "interactive_user": { "type": "boolean" }
+      }
+    },
+    "quality": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "outage_detected": {
+          "type": "boolean",
+          "description": "True when the capture contains a gap longer than five minutes, which usually means the VM or the network stalled."
+        },
+        "largest_gap_s": { "type": "number", "minimum": 0 },
+        "tcp_retransmissions": { "type": "integer", "minimum": 0 },
+        "notes": { "type": "string" }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "label": { "const": 1 } }, "required": ["label"] },
+      "then": { "required": ["c2"] }
+    },
+    {
+      "if": { "properties": { "label": { "const": 0 } }, "required": ["label"] },
+      "then": { "required": ["benign"] }
+    }
+  ]
+}

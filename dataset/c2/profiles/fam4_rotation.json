@@ -1,0 +1,17 @@
+{
+  "name": "fam4-rotation",
+  "family": "rotation",
+  "family_note": "Rotates across five destinations every three beacons, so no single flow ever reaches the minimum burst count. Defeats per-flow windowing.",
+  "sleep_base_s": 45.0,
+  "jitter_pct": 0.15,
+  "jitter_dist": "uniform",
+  "mad_target": null,
+  "rotation_every": 3,
+  "chaff_every": 0,
+  "schedule": "always",
+  "payload_model": "fixed",
+  "payload_bytes": 512,
+  "destinations": ["10.10.10.10:443", "10.10.10.11:443", "10.10.10.12:443", "10.10.10.13:443", "10.10.10.14:443"],
+  "transport": "https",
+  "verify_tls": false
+}

@@ -1,0 +1,18 @@
+{
+  "name": "fam2-uniform20",
+  "family": "uniform_jitter",
+  "family_note": "Standard 20 percent uniform jitter with a real SNI-bearing TLS destination.",
+  "sleep_base_s": 60.0,
+  "jitter_pct": 0.20,
+  "jitter_dist": "uniform",
+  "mad_target": null,
+  "rotation_every": 0,
+  "chaff_every": 0,
+  "schedule": "always",
+  "payload_model": "lognormal",
+  "payload_bytes": 640,
+  "payload_sigma": 0.35,
+  "destinations": ["10.10.10.10:443"],
+  "transport": "https",
+  "verify_tls": false
+}

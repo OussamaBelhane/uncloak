@@ -1,0 +1,18 @@
+{
+  "name": "fam7-payload-mimicry",
+  "family": "payload_mimicry",
+  "family_note": "Payload sizes sampled from a captured benign histogram, so size_mad_ratio and size medians match enterprise SaaS traffic.",
+  "sleep_base_s": 60.0,
+  "jitter_pct": 0.18,
+  "jitter_dist": "uniform",
+  "mad_target": null,
+  "rotation_every": 0,
+  "chaff_every": 0,
+  "schedule": "always",
+  "payload_model": "histogram",
+  "payload_bytes": 900,
+  "payload_histogram": [180, 220, 260, 340, 480, 640, 780, 900, 1100, 1400, 1800, 2400, 3200, 4200],
+  "destinations": ["10.10.10.10:443"],
+  "transport": "https",
+  "verify_tls": false
+}

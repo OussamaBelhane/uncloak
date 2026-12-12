@@ -1,0 +1,24 @@
+# Runtime data. Never committed: it is large, host specific, and not reproducible
+# without the lab.
+work/
+processed/
+captures/
+models/
+certs/
+*.db
+*.db-wal
+*.db-shm
+*.ndjson
+
+# Guest artefacts
+*.pcap
+*.pcapng
+*.etl
+sysmon_eid3.csv
+images.csv
+proc_metadata.json
+session.json
+
+__pycache__/
+*.pyc
+.pytest_cache/

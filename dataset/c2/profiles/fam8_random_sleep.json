@@ -1,0 +1,18 @@
+{
+  "name": "fam8-random-sleep",
+  "family": "random_sleep",
+  "family_note": "No cadence signal left: sleep drawn uniformly from 0.25x to 3x the base. This family exists to state the honest limit of cadence-only detection.",
+  "sleep_base_s": 60.0,
+  "jitter_pct": 0.0,
+  "jitter_dist": "random",
+  "mad_target": null,
+  "rotation_every": 0,
+  "chaff_every": 0,
+  "schedule": "always",
+  "payload_model": "lognormal",
+  "payload_bytes": 800,
+  "payload_sigma": 0.6,
+  "destinations": ["10.10.10.10:443"],
+  "transport": "https",
+  "verify_tls": false
+}

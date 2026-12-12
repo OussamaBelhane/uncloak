@@ -1,0 +1,18 @@
+{
+  "name": "fam6-diurnal",
+  "family": "diurnal",
+  "family_note": "Business-hours-only beacon that parks outside 08:00-19:00, defeating any assumption of continuous 24/7 cadence.",
+  "sleep_base_s": 120.0,
+  "jitter_pct": 0.30,
+  "jitter_dist": "gaussian",
+  "mad_target": null,
+  "rotation_every": 0,
+  "chaff_every": 0,
+  "schedule": "business_hours",
+  "business_hours": [8, 19],
+  "payload_model": "fixed",
+  "payload_bytes": 380,
+  "destinations": ["10.10.10.10:443"],
+  "transport": "https",
+  "verify_tls": false
+}
