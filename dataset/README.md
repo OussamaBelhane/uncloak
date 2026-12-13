@@ -47,6 +47,10 @@ contrast.
 | rows per host-day | 3 400 | 11 926 |
 | impossible IAT windows | 0 | 0 |
 
+The model comparison, the random forest against xgboost head to head, and the
+recommendation on single versus hybrid detectors are in
+[`MODEL_COMPARISON.md`](MODEL_COMPARISON.md).
+
 ### Five-session pilot, measured end to end
 
 Four capture sessions followed the two above, all on the same Windows 11 guest with
