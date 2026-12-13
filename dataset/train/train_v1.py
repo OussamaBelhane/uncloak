@@ -258,6 +258,84 @@ def build_forest(seed: int) -> Any:
     )
 
 
+def build_hist_boost(seed: int) -> Any:
+    """
+    Histogram gradient boosting, the scikit-learn native boosting baseline.
+
+    Deliberately shallow and strongly regularised. On 618 rows with five sessions
+    the binding constraint is that the model has to transfer to a session it has
+    never seen, and unconstrained depth buys nothing but memorisation.
+    """
+    from sklearn.ensemble import HistGradientBoostingClassifier
+
+    return HistGradientBoostingClassifier(
+        max_iter=300,
+        learning_rate=0.06,
+        max_leaf_nodes=15,
+        min_samples_leaf=20,
+        l2_regularization=1.0,
+        class_weight="balanced",
+        random_state=seed,
+    )
+
+
+def build_xgboost(seed: int) -> Any:
+    """
+    XGBoost with the same conservative shape as the other boosters.
+
+    `scale_pos_weight` is left at 1 on purpose. Every metric reported here is
+    ranking based, and the operating threshold is chosen from benign scores, so
+    reweighting the positive class would move the decision boundary without
+    changing ROC-AUC, PR-AUC or recall at a matched false-positive rate.
+    """
+    import xgboost as xgb
+
+    return xgb.XGBClassifier(
+        n_estimators=400,
+        max_depth=3,
+        learning_rate=0.06,
+        subsample=0.9,
+        colsample_bytree=0.9,
+        min_child_weight=3,
+        reg_lambda=2.0,
+        gamma=0.0,
+        objective="binary:logistic",
+        eval_metric="logloss",
+        tree_method="hist",
+        n_jobs=2,
+        random_state=seed,
+    )
+
+
+def model_registry(wanted: list[str]) -> dict[str, Any]:
+    """
+    Resolves the requested model names to builders.
+
+    Optional families are reported as unavailable instead of aborting, because a
+    runner without xgboost installed must still be able to reproduce the linear
+    baseline it ships.
+    """
+    known: dict[str, Any] = {
+        "logistic_regression": build_logistic,
+        "random_forest": build_forest,
+        "hist_gradient_boosting": build_hist_boost,
+        "xgboost": build_xgboost,
+    }
+    resolved: dict[str, Any] = {}
+    for name in wanted:
+        if name not in known:
+            raise ValueError(f"unknown model: {name} (known: {', '.join(known)})")
+        if name == "xgboost":
+            try:
+                import xgboost  # noqa: F401
+            except ImportError:
+                print("xgboost not installed, skipping the xgboost family", file=sys.stderr)
+                continue
+        resolved[name] = known[name]
+    return resolved
+
+
+
 def fold_scaler_into_weights(pipeline: Any) -> tuple[list[float], float]:
     scaler = pipeline.named_steps["scaler"]
     clf = pipeline.named_steps["clf"]
@@ -273,6 +351,13 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--dataset", required=True, type=Path)
     parser.add_argument("--report", type=Path, default=None, help="dataset_report.json used for the FP denominator")
     parser.add_argument("--folds", type=int, default=5)
+    parser.add_argument(
+        "--models",
+        nargs="+",
+        default=["logistic_regression", "random_forest", "hist_gradient_boosting", "xgboost"],
+        choices=["logistic_regression", "random_forest", "hist_gradient_boosting", "xgboost"],
+        help="Model families to train and compare on identical folds",
+    )
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--keep-host-context", action="store_true", help="Do not mask proc_signed/proc_path_class")
     parser.add_argument("--dry-run", action="store_true")
@@ -385,8 +470,10 @@ def main(argv: Optional[list[str]] = None) -> int:
         "models": {},
     }
 
-    fold_predictions: dict[str, list[np.ndarray]] = {"logistic_regression": [], "random_forest": []}
-    fold_indices: dict[str, list[list[int]]] = {"logistic_regression": [], "random_forest": []}
+    builders = model_registry(args.models)
+    print(f"model families: {', '.join(builders)}")
+    fold_predictions: dict[str, list[np.ndarray]] = {name: [] for name in builders}
+    fold_indices: dict[str, list[list[int]]] = {name: [] for name in builders}
 
     for index, (train_idx, test_idx) in enumerate(folds):
         x_train, x_test = x_all[train_idx], x_all[test_idx]
@@ -395,7 +482,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             print(f"  fold {index}: single-class training fold, skipped")
             metrics["folds"][f"skipped:{index}"] = {"reason": "single_class_training_fold"}
             continue
-        for name, builder in (("logistic_regression", build_logistic), ("random_forest", build_forest)):
+        for name, builder in builders.items():
             model = builder(args.seed).fit(x_train, y_train)
             score = model.predict_proba(x_test)[:, 1]
             fold_predictions[name].append(score)

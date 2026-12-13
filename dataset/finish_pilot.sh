@@ -22,10 +22,10 @@ log() { printf '[%s] %s\n' "$(date +%H:%M:%S)" "$*"; }
 
 mkdir -p "${WORK}" "${PROCESSED}" "${MODELS}"
 
-log "1/5 deriving dataset"
+log "1/6 deriving dataset"
 "${DATASET_DIR}/campaign.sh" --finalize --profile pilot
 
-log "2/5 training (pilot gates, failure recorded in the artefact)"
+log "2/6 training (pilot gates, failure recorded in the artefact)"
 python3 "${DATASET_DIR}/train/train_v1.py" \
   --dataset "${PROCESSED}/dataset_matrix.csv" \
   --report "${PROCESSED}/dataset_report.json" \
@@ -36,7 +36,7 @@ python3 "${DATASET_DIR}/train/train_v1.py" \
   --oof "${WORK}/oof_predictions.csv" \
   --folds 5 | tail -40
 
-log "3/5 comparing detectors on identical rows"
+log "3/6 comparing detectors on identical rows"
 python3 "${DATASET_DIR}/evaluate/compare_models.py" \
   --matrix "${PROCESSED}/dataset_matrix.csv" \
   --oof "${WORK}/oof_predictions.csv" \
@@ -44,13 +44,20 @@ python3 "${DATASET_DIR}/evaluate/compare_models.py" \
   --model "${REPO_ROOT}/data/samples/c2_model_v1.json" \
   --out "${PROCESSED}/model_comparison.json"
 
-log "4/5 rendering the report"
+log "4/6 sweeping model families at a matched false-positive rate"
+python3 "${DATASET_DIR}/evaluate/model_sweep.py" \
+  --oof "${WORK}/oof_predictions.csv" \
+  --fpr 0.05 \
+  --out "${PROCESSED}/model_sweep.json" | tail -10
+
+log "5/6 rendering the report"
 python3 "${DATASET_DIR}/evaluate/pilot_summary.py" \
   --report "${PROCESSED}/dataset_report.json" \
   --metrics "${MODELS}/metrics_v2_pilot.json" \
   --comparison "${PROCESSED}/model_comparison.json" \
+  --sweep "${PROCESSED}/model_sweep.json" \
   --profile pilot \
   --out "${DATASET_DIR}/PILOT_RESULTS.md" | tail -20
 
-log "5/5 artefacts"
+log "6/6 artefacts"
 ls -lh "${MODELS}" "${PROCESSED}/dataset_matrix.csv" "${PROCESSED}/model_comparison.json"

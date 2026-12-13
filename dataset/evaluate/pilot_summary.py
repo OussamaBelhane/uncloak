@@ -40,6 +40,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--report", type=Path, required=True)
     parser.add_argument("--metrics", type=Path, required=True)
     parser.add_argument("--comparison", type=Path, required=True)
+    parser.add_argument("--sweep", type=Path, default=None, help="model_sweep.json")
     parser.add_argument("--profile", default="pilot")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
@@ -169,6 +170,39 @@ def main(argv: Optional[list[str]] = None) -> int:
     elif isinstance(delta, (int, float)):
         out.append(f"The legacy refit differs from the shipped model (largest coefficient difference "
                    f"{delta:.4g}), so the two rows are genuinely separate detectors.")
+        out.append("")
+
+    if args.sweep and args.sweep.is_file():
+        sweep = json.loads(args.sweep.read_text(encoding="utf-8"))
+        families = sweep.get("families") or []
+        out.append(f"## Every model family at a matched {sweep.get('false_positive_rate', 0.05):.0%} "
+                   f"false-positive rate")
+        out.append("")
+        out.append("A fixed probability threshold means nothing for an uncalibrated tree, so each "
+                   "candidate picks its own threshold from its own benign scores. This is the only "
+                   "comparison in which the families are judged on equal footing.")
+        out.append("")
+        sweep_rows = []
+        for name, payload in (sweep.get("candidates") or {}).items():
+            by_family = payload.get("recall_by_family") or {}
+            sweep_rows.append([
+                name,
+                payload.get("roc_auc"),
+                payload.get("pr_auc"),
+                payload.get("recall_all_c2"),
+                *[((by_family.get(f) or {}).get("recall")) for f in families],
+            ])
+        out.append(table(["candidate", "ROC-AUC", "PR-AUC", "all C2"] + [f"recall {f}" for f in families],
+                         sweep_rows))
+        out.append("")
+        best = sweep.get("best_at_matched_fpr")
+        if best:
+            out.append(f"Best at the matched operating point: **{best}**.")
+            out.append("")
+        out.append("Fusion rows are rank-normalised before averaging, so models with different score "
+                   "scales can be combined. They are included because a linear model and a boosted "
+                   "tree can fail on complementary families, and the table shows whether the "
+                   "combination actually pays at the operating point a SOC would run.")
         out.append("")
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
