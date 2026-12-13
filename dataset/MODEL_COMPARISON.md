@@ -114,6 +114,42 @@ Between the two, XGBoost is the only defensible choice, and random forest should
 be shipped in any configuration. It is not merely worse, it is worse at 70 times the
 inference cost.
 
+## Additional candidates tested
+
+Four more families were tested to answer whether anything beats XGBoost short of the
+linear model, and to test two hypotheses rather than two more algorithms.
+
+| candidate | hypothesis | ROC-AUC | PR-AUC | C2 recall at 5 percent |
+|---|---|---|---|---|
+| logistic regression, reference | linear boundary is enough | **0.945** | **0.776** | **0.795** |
+| xgboost, reference | boosting separates bimodal families | 0.880 | 0.697 | 0.590 |
+| logistic on degree-2 polynomial features | interactions fix anti-MAD | 0.834 | 0.426 | 0.090 |
+| LDA with shrinkage | a different linear estimator agrees | 0.869 | 0.648 | 0.484 |
+| small MLP, one 12-unit layer, alpha 3.0 | interactions without axis-aligned splits | 0.591 | 0.609 | 0.533 |
+| isolation forest, benign rows only | labels are unnecessary | 0.414 | 0.168 | 0.016 |
+
+Three results are worth recording.
+
+**The polynomial expansion failed badly.** 0.090 recall, below every other candidate.
+Ninety features against 618 rows memorises the four C2 sessions and transfers to
+nothing. This is the clearest evidence that more linear capacity is not the answer,
+and it also rules out the cheapest version of the interaction hypothesis.
+
+**Anomaly detection is not viable at this size.** The isolation forest sees 0.414
+ROC, barely above chance, which says the benign manifold overlaps C2 traffic in this
+feature space. Supervised separation is doing real work here.
+
+**LDA saturates.** Its benign scores collapse onto a small set of values near 1.0,
+with 113 distinct values across 496 benign windows, and the 90th, 95th and 99th
+percentiles are identical to four decimals. Its false-positive curve is therefore a
+step function: recall stays at 0.525 from a 1 percent budget to a 10 percent budget.
+That makes it unsuitable as a fusion partner, because the operating point cannot be
+controlled at the granularity a SOC needs.
+
+None of the four improves on the linear model, and XGBoost remains the second-best
+single family. The direct answer to whether something beats XGBoost is that only the
+linear model does, and it already ships.
+
 ## Does a hybrid beat a single model
 
 Three hybrids were measured, all on the same out-of-fold scores.
@@ -137,6 +173,27 @@ The union and the single logistic model reach identical detection on every famil
 The union does it at a 9.1 percent false-positive rate instead of 10 percent, which
 is not an improvement worth a second model, a second dependency and a second
 artefact to keep in step.
+
+Fusions with the two later candidates were also measured, and they produce the one
+result that looks like a win. Fusing the linear score with the MLP reaches 0.836 C2
+recall at a 5 percent budget, against 0.795 for the linear model alone. It does not
+survive the full curve:
+
+| candidate | ROC-AUC | recall at 1 percent | at 5 percent | at 10 percent | at 20 percent |
+|---|---|---|---|---|---|
+| logistic alone | **0.945** | 0.082 | 0.795 | **0.943** | **0.951** |
+| fusion max(linear, MLP) | 0.935 | **0.164** | **0.836** | 0.910 | 0.943 |
+| fusion max(linear, LDA) | 0.938 | 0.082 | 0.713 | 0.713 | 0.951 |
+
+A fusion cannot improve a ranking unless its ROC-AUC is higher, and every fusion here
+has a lower ROC-AUC than the single linear model. What changes is where the threshold
+lands. The MLP fusion sits better at tight budgets and worse from 10 percent upward,
+which is the signature of a threshold artefact rather than added information.
+
+So the earlier section stands, but for a sharper reason than "no gain": every apparent
+win from a hybrid is confined to one operating point and reverses at another, and in
+no case is the underlying ranking better. Quoting a single false-positive rate would
+have produced the opposite conclusion, which is itself the lesson.
 
 The reason is structural. The union does not add information. It adds the ability to
 run two detectors at two thresholds, and the single detector reaches the same recall
@@ -212,6 +269,9 @@ That test is the next milestone regardless of which model ships.
 ./dataset/finish_pilot.sh
 python dataset/evaluate/model_sweep.py \
   --oof dataset/work/oof_predictions.csv --fpr 0.05
+python dataset/evaluate/experiment_zoo.py \
+  --matrix dataset/processed/dataset_matrix.csv --fpr 0.05 \
+  --out dataset/processed/experiment_zoo.json
 ```
 
 Artefacts behind the tables:
@@ -222,4 +282,5 @@ Artefacts behind the tables:
 | `dataset/processed/model_sweep.json` | matched-FPR sweep including the fusions |
 | `dataset/processed/model_comparison.json` | shipped, legacy refit and v2 on identical rows |
 | `dataset/models/metrics_v2_pilot.json` | fold metrics, per-family recall, calibration |
+| `dataset/processed/experiment_zoo.json` | additional candidates and fusions at a matched budget |
 | `dataset/PILOT_RESULTS.md` | the rendered pilot report |
