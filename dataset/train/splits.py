@@ -111,13 +111,19 @@ def stratified_group_kfold(
         counts = per_group[group]
 
         def cost(fold: int) -> tuple[float, int, int]:
-            deviation = 0.0
+            # Choose the fold whose total class-balance error improves the most.
+            # Comparing raw projected error instead of the delta piles groups into
+            # already-populated folds because an empty fold pays the full deficit
+            # for both classes while a partly filled fold looks cheaper.
+            before = 0.0
+            after = 0.0
             for cls, need in quota.items():
                 if need <= 0:
                     continue
-                projected = fold_counts[fold][cls] + counts[cls]
-                deviation += ((projected / need) - 1.0) ** 2
-            return (round(deviation, 9), fold_rows[fold], fold)
+                current = fold_counts[fold][cls]
+                before += ((current / need) - 1.0) ** 2
+                after += (((current + counts[cls]) / need) - 1.0) ** 2
+            return (round(after - before, 9), fold_rows[fold], fold)
 
         target = min(range(n_splits), key=cost)
         fold_of_group[group] = target

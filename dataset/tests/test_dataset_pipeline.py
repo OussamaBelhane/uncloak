@@ -473,6 +473,30 @@ def test_stratified_group_kfold_keeps_both_classes_in_every_fold() -> None:
     splits.assert_no_group_leakage(rows, folds, group_field="session_id")
 
 
+def test_stratified_group_kfold_uses_every_fold_on_imbalanced_groups() -> None:
+    """Large benign sessions must not cause the greedy loop to leave folds empty."""
+    rows = []
+    groups = [
+        ("B-big", 0, 350), ("B-2", 0, 120), ("B-3", 0, 80),
+        ("B-4", 0, 50), ("B-5", 0, 30),
+        ("C-1", 1, 260), ("C-2", 1, 240), ("C-3", 1, 220),
+        ("C-4", 1, 180), ("C-5", 1, 150), ("C-6", 1, 120),
+        ("C-7", 1, 80), ("C-8", 1, 60), ("C-9", 1, 40),
+    ]
+    for session, label, count in groups:
+        for _ in range(count):
+            rows.append({"session_id": session, "label": label})
+    folds = splits.stratified_group_kfold(rows, 5, "session_id", "label")
+    assert len(folds) == 5
+    for train_idx, test_idx in folds:
+        assert train_idx and test_idx, "grouped fold must not be empty"
+        assert {rows[i]["label"] for i in test_idx} == {0, 1}
+        assert {rows[i]["label"] for i in train_idx} == {0, 1}
+    covered = {rows[i]["session_id"] for _, test_idx in folds for i in test_idx}
+    assert covered == {session for session, _, _ in groups}
+    splits.assert_no_group_leakage(rows, folds, group_field="session_id")
+
+
 def test_class_group_coverage_counts_sessions_per_class() -> None:
     """A class living in one session cannot support cross-session evaluation."""
     rows = [{"session_id": "B1", "label": 0}, {"session_id": "C1", "label": 1},

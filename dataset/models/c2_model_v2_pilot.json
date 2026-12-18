@@ -1,0 +1,196 @@
+{
+  "model_version": "c2_model_v2",
+  "model_type": "logistic_regression",
+  "schema": "UncloakFeatureSchemaV1",
+  "feature_names": [
+    "n_bursts",
+    "iat_median",
+    "iat_mad_ratio",
+    "iat_iqr_ratio",
+    "iat_bowley_skew",
+    "size_out_median",
+    "size_in_median",
+    "size_mad_ratio",
+    "conn_per_burst",
+    "raw_ip_flag",
+    "proc_signed",
+    "proc_path_class"
+  ],
+  "transforms": {
+    "n_bursts": "log1p",
+    "iat_median": "log1p",
+    "iat_iqr_ratio": "log1p",
+    "size_out_median": "log1p",
+    "size_in_median": "log1p",
+    "conn_per_burst": "log1p"
+  },
+  "coef": [
+    0.0,
+    2.1904645482,
+    -7.4844075475,
+    0.5574948977,
+    0.6833992185,
+    0.6884557366,
+    -0.3574773139,
+    1.2917872322,
+    1.4703209369,
+    0.187527604,
+    0.0,
+    0.0
+  ],
+  "intercept": -3.1348542946,
+  "scaler_folded": true,
+  "alert_threshold": 0.7,
+  "variant": "cadence_only",
+  "gates": {
+    "profile": "pilot",
+    "evaluated": true,
+    "passed": false,
+    "failed": [
+      "benign rows",
+      "benign EIW"
+    ],
+    "detail": {
+      "benign rows": "496 < required 1000",
+      "c2 rows": "122",
+      "benign EIW": "172.0 < required 200",
+      "c2 EIW": "45.33",
+      "benign host-days": "0.038",
+      "benign hosts": "1",
+      "c2 hosts": "1",
+      "sessions": "5",
+      "attack families": "3",
+      "distinct frameworks": "2",
+      "impossible IAT windows": "0",
+      "benign share": "0.8026"
+    }
+  },
+  "training": {
+    "rows": 618,
+    "n_c2": 122,
+    "n_benign": 496,
+    "prevalence": 0.1974,
+    "benign_host_days": 0.038,
+    "sessions": 5,
+    "hosts": [
+      "B2"
+    ]
+  },
+  "metrics": {
+    "roc_auc": 0.945,
+    "pr_auc": 0.7765,
+    "prevalence": 0.1974,
+    "operating_threshold": 0.7,
+    "recall_at_fp_budget": {
+      "0.1": {
+        "threshold": null,
+        "recall": 0.0,
+        "fp_per_host_day": null
+      },
+      "0.5": {
+        "threshold": null,
+        "recall": 0.0,
+        "fp_per_host_day": null
+      },
+      "1": {
+        "threshold": null,
+        "recall": 0.0,
+        "fp_per_host_day": null
+      },
+      "5": {
+        "threshold": null,
+        "recall": 0.0,
+        "fp_per_host_day": null
+      }
+    },
+    "recall_by_family": {
+      "anti_mad": {
+        "windows": 25,
+        "recall": 1.0
+      },
+      "rigid": {
+        "windows": 44,
+        "recall": 1.0
+      },
+      "uniform": {
+        "windows": 53,
+        "recall": 0.8868
+      }
+    },
+    "recall_by_framework": {
+      "custom": {
+        "windows": 69,
+        "recall": 1.0
+      },
+      "sliver": {
+        "windows": 53,
+        "recall": 0.8868
+      }
+    },
+    "calibration": {
+      "brier": 0.1727,
+      "reliability": [
+        {
+          "bin": "0.0-0.1",
+          "n": 268,
+          "predicted": 0.0211,
+          "observed": 0.0187
+        },
+        {
+          "bin": "0.1-0.2",
+          "n": 29,
+          "predicted": 0.1439,
+          "observed": 0.0345
+        },
+        {
+          "bin": "0.2-0.3",
+          "n": 25,
+          "predicted": 0.2496,
+          "observed": 0.0
+        },
+        {
+          "bin": "0.3-0.4",
+          "n": 20,
+          "predicted": 0.348,
+          "observed": 0.0
+        },
+        {
+          "bin": "0.4-0.5",
+          "n": 20,
+          "predicted": 0.4631,
+          "observed": 0.0
+        },
+        {
+          "bin": "0.5-0.6",
+          "n": 16,
+          "predicted": 0.5564,
+          "observed": 0.0
+        },
+        {
+          "bin": "0.6-0.7",
+          "n": 20,
+          "predicted": 0.6523,
+          "observed": 0.0
+        },
+        {
+          "bin": "0.7-0.8",
+          "n": 30,
+          "predicted": 0.7553,
+          "observed": 0.0333
+        },
+        {
+          "bin": "0.8-0.9",
+          "n": 35,
+          "predicted": 0.8562,
+          "observed": 0.0286
+        },
+        {
+          "bin": "0.9-1.0",
+          "n": 155,
+          "predicted": 0.9632,
+          "observed": 0.7355
+        }
+      ]
+    }
+  }
+}

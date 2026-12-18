@@ -38,8 +38,8 @@ def default_policy_state() -> dict[str, Any]:
             "Tier-2": "auto_wfp",
         },
         "thresholds": {
-            "alert_confidence": 0.850,
-            "block_confidence": 0.900,
+            "alert_confidence": 0.970,
+            "block_confidence": 0.980,
             "max_mad_ratio": 0.180,
             "min_bursts": 8,
         },

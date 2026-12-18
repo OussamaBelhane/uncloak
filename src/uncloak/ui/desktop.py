@@ -20,6 +20,7 @@ from urllib.parse import urlparse
 from uncloak import __version__
 from uncloak.core.policy import PolicyManager
 from uncloak.manager.fleet import FleetManager
+from uncloak.manager.server import IngestionServer
 from uncloak.ui.cockpit import FlowEntry, export_telemetry_json
 from uncloak.ui.layout import CockpitState, flow_top_contributors
 
@@ -30,12 +31,35 @@ _MAX_POST_BODY_BYTES = 4 * 1024 * 1024
 class CockpitDataManager:
     """Thread-safe state and data coordinator between Python and the Enterprise EDR UI."""
 
-    def __init__(self) -> None:
+    def __init__(self, demo: bool = True, enroll_token: Optional[str] = None) -> None:
         self.lock = threading.Lock()
-        self.fleet = FleetManager()
+        self.demo_mode = bool(demo)
+        self.fleet = FleetManager(demo=demo)
         self.policy_manager = PolicyManager()
+        self.ingestion = IngestionServer(enroll_token=enroll_token)
         self.start_time = time.time()
         self.active_tab = "fleet"  # fleet, campaign, drilldown
+
+    def enroll_agent(self, host_id: str, enroll_token: str, metadata: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+        """Enrolls an endpoint using the manager one-time enrollment secret."""
+        return self.ingestion.enroll_agent(host_id, enroll_token, metadata)
+
+    def verify_agent_token(self, host_id: str, bearer_token: str) -> bool:
+        """Verifies a per-agent bearer token issued by this manager."""
+        return self.ingestion.verify_agent_token(host_id, bearer_token)
+
+    def ingest_agent_telemetry(self, host_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Processes authenticated agent heartbeats, findings, and queued commands."""
+        merged = dict(payload)
+        merged["host_id"] = host_id
+        self.fleet.register_or_update_agent(merged)
+        findings = merged.get("findings") or []
+        if isinstance(findings, list):
+            for finding in findings:
+                if isinstance(finding, dict):
+                    self.fleet.ingest_finding(host_id, finding)
+        commands = self.ingestion.pop_commands(host_id)
+        return {"status": "ACK", "commands": commands, "server_time": time.time()}
 
     def get_state_payload(self, host_id: Optional[str] = None, pid: Optional[int] = None) -> dict[str, Any]:
         with self.lock:
@@ -44,10 +68,33 @@ class CockpitDataManager:
             if pid is not None:
                 self.fleet.selected_pid = int(pid)
             fleet_summary = self.fleet.get_fleet_summary()
-            selected_host = self.fleet.hosts.get(
-                self.fleet.selected_host_id,
-                next(iter(self.fleet.hosts.values())),
-            )
+            selected_host = self.fleet.hosts.get(self.fleet.selected_host_id)
+            if selected_host is None and self.fleet.hosts:
+                selected_host = next(iter(self.fleet.hosts.values()))
+            if selected_host is None:
+                return {
+                    "app_name": "UNCLOAK",
+                    "version": f"v{__version__}",
+                    "demo_mode": self.demo_mode,
+                    "active_tab": self.active_tab,
+                    "fleet_summary": fleet_summary,
+                    "fleet_hosts": self.fleet.get_host_summaries(),
+                    "hosts": [],
+                    "campaigns": [],
+                    "policies": self.policy_manager.state,
+                    "selected_host_id": "",
+                    "selected_host": None,
+                    "total_sockets": 0,
+                    "packet_rate": 0,
+                    "active_beacons": 0,
+                    "uptime_seconds": int(time.time() - self.start_time),
+                    "selected_pid": 0,
+                    "top_incident": None,
+                    "flows": [],
+                    "host_processes": [],
+                    "host_connection_history": [],
+                    "alerts": list(self.fleet.live_alerts[:200]),
+                }
             flows = self.fleet.host_flows.get(selected_host.host_id, [])
 
             now = time.time()
@@ -198,6 +245,7 @@ class CockpitDataManager:
             return {
                 "app_name": "UNCLOAK",
                 "version": f"v{__version__}",
+                "demo_mode": self.demo_mode,
                 "active_tab": self.active_tab,
                 "fleet_summary": fleet_summary,
                 "fleet_hosts": self.fleet.get_host_summaries(),
@@ -234,6 +282,7 @@ class CockpitDataManager:
                 "flows": flows_data,
                 "host_processes": self.fleet.host_processes.get(selected_host.host_id, []),
                 "host_connection_history": self.fleet.host_connection_history.get(selected_host.host_id, []),
+                "alerts": list(self.fleet.live_alerts[:200]),
             }
 
     def select_host(self, host_id: str) -> bool:
@@ -262,7 +311,19 @@ class CockpitDataManager:
             return False
 
     def sever_flow(self, host_id: str, pid: int) -> bool:
-        return self.fleet.sever_host_socket(host_id, pid)
+        flow = next((f for f in self.fleet.host_flows.get(host_id, []) if f.pid == pid), None)
+        success = self.fleet.sever_host_socket(host_id, pid)
+        if success and flow is not None and not self.demo_mode:
+            self.ingestion.queue_command(host_id, {
+                "action": "SEVER_SOCKET",
+                "pid": int(pid),
+                "local_ip": flow.src_ip,
+                "local_port": int(flow.src_port),
+                "remote_ip": flow.dst_ip,
+                "remote_port": int(flow.dst_port),
+                "program_path": flow.binary_path,
+            })
+        return success
 
     def tarpit_flow(self, host_id: str, pid: int) -> bool:
         return self.fleet.tarpit_host_socket(host_id, pid)
@@ -322,7 +383,11 @@ class UncloakHTTPHandler(BaseHTTPRequestHandler):
             pass
 
     def _is_loopback_request(self, check_origin: bool = False) -> bool:
-        """Validates Host and optional Origin headers against loopback addresses to block CSRF and DNS rebinding."""
+        """Validates client address plus Host/Origin headers against loopback addresses."""
+        client_ip = str(self.client_address[0] if self.client_address else "")
+        if client_ip not in _LOOPBACK_HOSTS:
+            return False
+
         host_hdr = (self.headers.get("Host") or "").strip()
         if host_hdr:
             parsed_host = urlparse(f"http://{host_hdr}").hostname or ""
@@ -354,6 +419,12 @@ class UncloakHTTPHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         try:
             parsed = urlparse(self.path)
+            if parsed.path == "/api/v1/health":
+                self.send_json({"status": "ONLINE", "version": __version__, "mode": "live" if not DATA_MANAGER.demo_mode else "demo"})
+                return
+            if not self._is_loopback_request():
+                self.send_json({"success": False, "error": "Forbidden non-loopback request"}, status=403)
+                return
             if parsed.path == "/api/state":
                 from urllib.parse import parse_qs
                 query = parse_qs(parsed.query)
@@ -399,11 +470,12 @@ class UncloakHTTPHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         try:
-            if not self._is_loopback_request(check_origin=True):
+            parsed = urlparse(self.path)
+            is_agent_api = parsed.path in ("/api/v1/enroll", "/api/v1/telemetry")
+            if not is_agent_api and not self._is_loopback_request(check_origin=True):
                 self.send_json({"success": False, "error": "Forbidden cross-origin or non-loopback request"}, status=403)
                 return
 
-            parsed = urlparse(self.path)
             try:
                 content_length = int(self.headers.get("Content-Length", 0))
             except (ValueError, TypeError):
@@ -421,6 +493,26 @@ class UncloakHTTPHandler(BaseHTTPRequestHandler):
                     req_data = {}
             except Exception:
                 self.send_json({"success": False, "error": "Malformed JSON payload"}, status=400)
+                return
+
+            if parsed.path == "/api/v1/enroll":
+                host_id = str(req_data.get("host_id", "")).strip()
+                token = str(req_data.get("enroll_token", "")).strip()
+                metadata = req_data.get("metadata") if isinstance(req_data.get("metadata"), dict) else {}
+                try:
+                    self.send_json(DATA_MANAGER.enroll_agent(host_id, token, metadata))
+                except PermissionError as exc:
+                    self.send_json({"success": False, "error": str(exc)}, status=401)
+                return
+
+            if parsed.path == "/api/v1/telemetry":
+                host_id = str(req_data.get("host_id", "")).strip()
+                auth_header = str(self.headers.get("Authorization") or "")
+                bearer = auth_header[7:].strip() if auth_header.lower().startswith("bearer ") else ""
+                if not DATA_MANAGER.verify_agent_token(host_id, bearer):
+                    self.send_json({"success": False, "error": "Invalid or revoked agent token"}, status=401)
+                    return
+                self.send_json(DATA_MANAGER.ingest_agent_telemetry(host_id, req_data))
                 return
 
             if parsed.path == "/api/sever":
@@ -2548,7 +2640,7 @@ def get_cockpit_html(initial_payload: dict[str, Any] | None = None) -> str:
           <div class="kpi-card crit">
             <div class="kpi-label"><span>EID 9001 Detections</span><span>Alerts</span></div>
             <div class="kpi-value crit" id="al-kpi-9001">11 Alerts</div>
-            <div class="kpi-sub">FlowFeaturesV1 Score &gt;= 0.85 Triggered</div>
+            <div class="kpi-sub">FlowFeaturesV1 Score &gt;= 0.97 Triggered</div>
           </div>
           <div class="kpi-card ok">
             <div class="kpi-label"><span>EID 9002 Containments</span><span>Enforced</span></div>
@@ -2660,7 +2752,7 @@ def get_cockpit_html(initial_payload: dict[str, Any] | None = None) -> str:
                     <span class="badge ok">Tier-2</span>
                     <strong style="color: var(--text-main);">Engineering Workstations &amp; Laptops</strong>
                   </div>
-                  <div style="font-size: 12px; color: var(--text-muted);">Automatically isolates high-confidence C2 beacons (Score &gt;= 0.90) at kernel level.</div>
+                  <div style="font-size: 12px; color: var(--text-muted);">Automatically isolates high-confidence C2 beacons (Score &gt;= 0.98) at kernel level.</div>
                 </div>
                 <select id="pol-tier2-mode" class="tier-select">
                   <option value="auto_wfp" selected>Autonomous SetTcpEntry + WFP Block</option>
@@ -2687,7 +2779,7 @@ def get_cockpit_html(initial_payload: dict[str, Any] | None = None) -> str:
                       <span class="badge accent">EID 9001</span>
                     </div>
                     <div class="precision-input-wrap">
-                      <input type="number" id="pol-alert-conf" class="precision-input" min="0.10" max="0.99" step="0.01" value="0.85" oninput="markPresetCustom()" />
+                      <input type="number" id="pol-alert-conf" class="precision-input" min="0.10" max="0.99" step="0.01" value="0.97" oninput="markPresetCustom()" />
                       <span class="precision-unit">score</span>
                     </div>
                   </div>
@@ -2698,7 +2790,7 @@ def get_cockpit_html(initial_payload: dict[str, Any] | None = None) -> str:
                       <span class="badge crit">EID 9002</span>
                     </div>
                     <div class="precision-input-wrap">
-                      <input type="number" id="pol-block-conf" class="precision-input" min="0.50" max="0.99" step="0.01" value="0.90" oninput="markPresetCustom()" />
+                      <input type="number" id="pol-block-conf" class="precision-input" min="0.50" max="0.99" step="0.01" value="0.98" oninput="markPresetCustom()" />
                       <span class="precision-unit">score</span>
                     </div>
                   </div>
@@ -3721,6 +3813,7 @@ crcSalt = <SOURCE>
 
     document.getElementById('nav-badge-fleet').innerText = critCount;
     document.getElementById('nav-badge-campaign').innerText = (stateData.campaigns || []).length;
+    document.getElementById('nav-badge-alerts').innerText = getAllAlerts().length;
     document.getElementById('rail-host-sync').innerText = (summary.total_hosts || 0) + ' / ' + (summary.total_hosts || 0) + ' Hosts';
 
     const topChip = document.getElementById('top-threat-chip');
@@ -4240,13 +4333,20 @@ crcSalt = <SOURCE>
     renderAlertsLedger();
   }
 
+  function getAllAlerts() {
+    const live = (stateData && Array.isArray(stateData.alerts)) ? stateData.alerts : [];
+    if (stateData && stateData.demo_mode === false) return live;
+    return live.concat(HISTORICAL_ALERTS);
+  }
+
   function renderAlertsLedger() {
     const tbody = document.getElementById('alerts-ledger-tbody');
     if (!tbody) return;
     const maxHours = getMaxHoursForRange(currentTimeRange);
     const q = (document.getElementById('alert-search-input')?.value || '').trim().toLowerCase();
 
-    const windowedAlerts = HISTORICAL_ALERTS.filter(a => a.ageHours <= maxHours);
+    const allAlerts = getAllAlerts();
+    const windowedAlerts = allAlerts.filter(a => a.ageHours <= maxHours);
     const filtered = windowedAlerts.filter(a => {
       if (activeAlertFilter === '9001' && a.eid !== 9001) return false;
       if (activeAlertFilter === '9002' && a.eid !== 9002) return false;
@@ -4259,7 +4359,7 @@ crcSalt = <SOURCE>
     document.getElementById('al-kpi-total').innerText = windowedAlerts.length + ' Events';
     document.getElementById('al-kpi-9001').innerText = windowedAlerts.filter(a => a.eid === 9001).length + ' Alerts';
     document.getElementById('al-kpi-9002').innerText = windowedAlerts.filter(a => a.eid === 9002).length + ' Actions';
-    document.getElementById('alerts-showing-label').innerText = `Showing ${filtered.length} of ${HISTORICAL_ALERTS.length} Indexed Events`;
+    document.getElementById('alerts-showing-label').innerText = `Showing ${filtered.length} of ${allAlerts.length} Indexed Events`;
     document.getElementById('nav-badge-alerts').innerText = filtered.length;
 
     if (filtered.length === 0) {
@@ -4302,14 +4402,14 @@ crcSalt = <SOURCE>
 
   /* ================= VIEW 5: POLICIES & SIEM ================= */
   const SENSITIVITY_PRESETS = {
-    conservative: { alert: 0.90, block: 0.95, mad: 0.12, bursts: 12 },
-    balanced:     { alert: 0.85, block: 0.90, mad: 0.18, bursts: 8 },
-    aggressive:   { alert: 0.75, block: 0.85, mad: 0.24, bursts: 6 }
+    conservative: { alert: 0.985, block: 0.990, mad: 0.12, bursts: 12 },
+    balanced:     { alert: 0.970, block: 0.980, mad: 0.18, bursts: 8 },
+    aggressive:   { alert: 0.940, block: 0.960, mad: 0.24, bursts: 6 }
   };
 
   function syncPresetBadge() {
-    const a = parseFloat(document.getElementById('pol-alert-conf')?.value || '0.85');
-    const b = parseFloat(document.getElementById('pol-block-conf')?.value || '0.90');
+    const a = parseFloat(document.getElementById('pol-alert-conf')?.value || '0.97');
+    const b = parseFloat(document.getElementById('pol-block-conf')?.value || '0.98');
     const m = parseFloat(document.getElementById('pol-mad-ratio')?.value || '0.18');
     const bu = parseInt(document.getElementById('pol-min-bursts')?.value || '8', 10);
 
@@ -4345,8 +4445,8 @@ crcSalt = <SOURCE>
   }
 
   function copyPolicyCliCommand() {
-    const a = parseFloat(document.getElementById('pol-alert-conf')?.value || '0.85').toFixed(2);
-    const b = parseFloat(document.getElementById('pol-block-conf')?.value || '0.90').toFixed(2);
+    const a = parseFloat(document.getElementById('pol-alert-conf')?.value || '0.97').toFixed(2);
+    const b = parseFloat(document.getElementById('pol-block-conf')?.value || '0.98').toFixed(2);
     const m = parseFloat(document.getElementById('pol-mad-ratio')?.value || '0.18').toFixed(2);
     const bu = parseInt(document.getElementById('pol-min-bursts')?.value || '8', 10);
     const cmd = `uncloak policy set-thresholds --alert ${a} --block ${b} --mad ${m} --bursts ${bu}\nSet-UncloakThreshold -AlertScore ${a} -ActionScore ${b}`;
@@ -4410,8 +4510,8 @@ crcSalt = <SOURCE>
     const t0 = document.getElementById('pol-tier0-mode').value;
     const t1 = document.getElementById('pol-tier1-mode').value;
     const t2 = document.getElementById('pol-tier2-mode').value;
-    const alertConf = parseFloat(document.getElementById('pol-alert-conf')?.value || '0.85');
-    const blockConf = parseFloat(document.getElementById('pol-block-conf')?.value || '0.90');
+    const alertConf = parseFloat(document.getElementById('pol-alert-conf')?.value || '0.97');
+    const blockConf = parseFloat(document.getElementById('pol-block-conf')?.value || '0.98');
     const madRatio = parseFloat(document.getElementById('pol-mad-ratio')?.value || '0.18');
     const minBursts = parseInt(document.getElementById('pol-min-bursts')?.value || '8', 10);
 
@@ -4439,7 +4539,8 @@ crcSalt = <SOURCE>
     if (toast) {
       const nowStr = new Date().toISOString().replace('T', ' ').substring(0, 19) + ' UTC';
       toast.style.display = 'block';
-      toast.innerText = `Policy revision deployed across 32 sensors at ${nowStr} (Alert >= ${alertConf.toFixed(2)}, Block >= ${blockConf.toFixed(2)}, Tier-0: ${t0}, Tier-1: ${t1}, Tier-2: ${t2}).`;
+      const fleetTotal = (stateData && stateData.fleet_summary && stateData.fleet_summary.total_hosts) || 0;
+      toast.innerText = `Policy revision deployed for ${fleetTotal} sensors at ${nowStr} (Alert >= ${alertConf.toFixed(2)}, Block >= ${blockConf.toFixed(2)}, Tier-0: ${t0}, Tier-1: ${t1}, Tier-2: ${t2}).`;
       setTimeout(() => { toast.style.display = 'none'; }, 5500);
     }
   }
@@ -4615,7 +4716,8 @@ crcSalt = <SOURCE>
   function inspectAlertInDrawer(alertId) {
     selectedAlertId = alertId;
     if (currentTab === 'alerts') renderAlertsLedger();
-    const sel = HISTORICAL_ALERTS.find(a => a.id === alertId) || HISTORICAL_ALERTS[0];
+    const allAlerts = getAllAlerts();
+    const sel = allAlerts.find(a => a.id === alertId) || allAlerts[0];
     if (!sel) return;
 
     drawerMode = 'alert';
@@ -4669,7 +4771,7 @@ crcSalt = <SOURCE>
   }
 
   function openAlertHostInDrilldown(alertId) {
-    const rec = HISTORICAL_ALERTS.find(a => a.id === (alertId || selectedAlertId));
+    const rec = getAllAlerts().find(a => a.id === (alertId || selectedAlertId));
     if (!rec || !stateData) return;
     const found = (stateData.hosts || []).find(h => h.host_id === rec.hostId || h.hostname === rec.hostname);
     if (found) selectAndDrilldown(found.host_id);
@@ -5087,20 +5189,32 @@ crcSalt = <SOURCE>
     return html_content.replace("__INITIAL_STATE_PLACEHOLDER__", initial_json)
 
 
-def launch_desktop(port: Optional[int] = None) -> int:
-    """Launches the enterprise desktop cockpit using WebView2 with zero-dependency loopback fallback."""
-    target_port = port or 8443
+def launch_desktop(
+    port: Optional[int] = None,
+    host: str = "127.0.0.1",
+    demo: bool = False,
+    enroll_token: Optional[str] = None,
+) -> int:
+    """Launches the Central SOC Manager; UI stays loopback-only while agent APIs can bind LAN."""
+    global DATA_MANAGER
+    DATA_MANAGER = CockpitDataManager(demo=demo, enroll_token=enroll_token)
+    target_port = port or 8830
+    bind_host = host or "127.0.0.1"
     try:
-        server = ThreadingHTTPServer(("127.0.0.1", target_port), UncloakHTTPHandler)
+        server = ThreadingHTTPServer((bind_host, target_port), UncloakHTTPHandler)
     except OSError:
-        server = ThreadingHTTPServer(("127.0.0.1", 0), UncloakHTTPHandler)
+        server = ThreadingHTTPServer((bind_host, 0), UncloakHTTPHandler)
     assigned_port = server.server_address[1]
-    url = f"http://127.0.0.1:{assigned_port}"
+    local_host = "127.0.0.1" if bind_host in ("0.0.0.0", "::", "") else bind_host
+    url = f"http://{local_host}:{assigned_port}"
 
     server_thread = threading.Thread(target=server.serve_forever, daemon=True)
     server_thread.start()
 
-    print(f"[*] Uncloak Enterprise Fleet Manager initialized on {url}")
+    mode_label = "DEMO FLEET" if demo else "LIVE ENDPOINTS"
+    print(f"[*] Uncloak Central SOC Manager ({mode_label}) listening on {bind_host}:{assigned_port} | UI: {url}")
+    if not demo:
+        print(f"[*] Agent enrollment token: {DATA_MANAGER.ingestion.enroll_token}")
 
     if sys.platform == "win32":
         try:
@@ -5156,9 +5270,17 @@ def launch_desktop(port: Optional[int] = None) -> int:
     return 0
 
 
-def main() -> int:
+def main(args: Optional[list[str]] = None) -> int:
     """CLI entrypoint for standalone uncloak-manager."""
-    return launch_desktop()
+    import argparse
+
+    parser = argparse.ArgumentParser(prog="uncloak-manager", description="Uncloak Central SOC Manager")
+    parser.add_argument("--port", type=int, default=8830, help="HTTP port (default: 8830)")
+    parser.add_argument("--host", default="127.0.0.1", help="Bind address (use 0.0.0.0 to accept remote agents)")
+    parser.add_argument("--demo", action="store_true", help="Load isolated 32-endpoint simulated fleet")
+    parser.add_argument("--enroll-token", default=None, help="Explicit agent enrollment token (or UNCLOAK_ENROLL_TOKEN)")
+    parsed = parser.parse_args(args)
+    return launch_desktop(port=parsed.port, host=parsed.host, demo=parsed.demo, enroll_token=parsed.enroll_token)
 
 
 if __name__ == "__main__":

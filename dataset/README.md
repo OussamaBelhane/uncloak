@@ -95,7 +95,7 @@ needs a browser installed on the guest.
 
 ### The blocker, stated plainly
 
-No capture has been recorded. The harness is complete and every step is verified
+A five-session Windows 11 pilot has now been recorded and is included in the released combined-corpus model (`COMBINED_MODEL_RESULTS.md`). The pilot still fails two benign-volume gates and the full multi-host campaign described below has not been captured. The original full-corpus blocker remains:
 against synthetic fixtures, but producing 50 000 benign windows and 20 000 C2
 windows requires the lab described in `collect/lab_topology.md`, and that needs:
 

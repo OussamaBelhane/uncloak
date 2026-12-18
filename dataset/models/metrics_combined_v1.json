@@ -1,0 +1,1059 @@
+{
+  "rows": 3254,
+  "variant": "cadence_only",
+  "prevalence": 0.6727,
+  "benign_host_days": 25.0,
+  "gates": {
+    "profile": "none",
+    "evaluated": false
+  },
+  "evaluation_warning": null,
+  "class_group_coverage": {
+    "0": 26,
+    "1": 36
+  },
+  "folds": {
+    "logistic_regression:0": {
+      "roc_auc": 0.7988,
+      "pr_auc": 0.855,
+      "brier": 0.1905,
+      "recall_at_fp_budget": {
+        "0.1": {
+          "threshold": 0.67,
+          "recall": 0.4299,
+          "fp_per_host_day": 0.08
+        },
+        "0.5": {
+          "threshold": 0.05,
+          "recall": 1.0,
+          "fp_per_host_day": 0.32
+        },
+        "1": {
+          "threshold": 0.05,
+          "recall": 1.0,
+          "fp_per_host_day": 0.32
+        },
+        "5": {
+          "threshold": 0.05,
+          "recall": 1.0,
+          "fp_per_host_day": 0.32
+        }
+      }
+    },
+    "random_forest:0": {
+      "roc_auc": 0.8127,
+      "pr_auc": 0.8662,
+      "brier": 0.1881,
+      "recall_at_fp_budget": {
+        "0.1": {
+          "threshold": 0.86,
+          "recall": 0.3808,
+          "fp_per_host_day": 0.08
+        },
+        "0.5": {
+          "threshold": 0.05,
+          "recall": 0.9977,
+          "fp_per_host_day": 0.32
+        },
+        "1": {
+          "threshold": 0.05,
+          "recall": 0.9977,
+          "fp_per_host_day": 0.32
+        },
+        "5": {
+          "threshold": 0.05,
+          "recall": 0.9977,
+          "fp_per_host_day": 0.32
+        }
+      }
+    },
+    "hist_gradient_boosting:0": {
+      "roc_auc": 0.8503,
+      "pr_auc": 0.8885,
+      "brier": 0.1882,
+      "recall_at_fp_budget": {
+        "0.1": {
+          "threshold": null,
+          "recall": 0.0,
+          "fp_per_host_day": null
+        },
+        "0.5": {
+          "threshold": 0.05,
+          "recall": 0.9673,
+          "fp_per_host_day": 0.32
+        },
+        "1": {
+          "threshold": 0.05,
+          "recall": 0.9673,
+          "fp_per_host_day": 0.32
+        },
+        "5": {
+          "threshold": 0.05,
+          "recall": 0.9673,
+          "fp_per_host_day": 0.32
+        }
+      }
+    },
+    "xgboost:0": {
+      "roc_auc": 0.8428,
+      "pr_auc": 0.8854,
+      "brier": 0.2029,
+      "recall_at_fp_budget": {
+        "0.1": {
+          "threshold": null,
+          "recall": 0.0,
+          "fp_per_host_day": null
+        },
+        "0.5": {
+          "threshold": 0.05,
+          "recall": 0.986,
+          "fp_per_host_day": 0.32
+        },
+        "1": {
+          "threshold": 0.05,
+          "recall": 0.986,
+          "fp_per_host_day": 0.32
+        },
+        "5": {
+          "threshold": 0.05,
+          "recall": 0.986,
+          "fp_per_host_day": 0.32
+        }
+      }
+    },
+    "logistic_regression:1": {
+      "roc_auc": 0.5167,
+      "pr_auc": 0.6623,
+      "brier": 0.3253,
+      "recall_at_fp_budget": {
+        "0.1": {
+          "threshold": 0.99,
+          "recall": 0.0304,
+          "fp_per_host_day": 0.0
+        },
+        "0.5": {
+          "threshold": 0.98,
+          "recall": 0.0584,
+          "fp_per_host_day": 0.32
+        },
+        "1": {
+          "threshold": 0.98,
+          "recall": 0.0584,
+          "fp_per_host_day": 0.32
+        },
+        "5": {
+          "threshold": 0.55,
+          "recall": 0.6121,
+          "fp_per_host_day": 4.96
+        }
+      }
+    },
+    "random_forest:1": {
+      "roc_auc": 0.8384,
+      "pr_auc": 0.9157,
+      "brier": 0.1827,
+      "recall_at_fp_budget": {
+        "0.1": {
+          "threshold": 0.9,
+          "recall": 0.4673,
+          "fp_per_host_day": 0.08
+        },
+        "0.5": {
+          "threshold": 0.83,
+          "recall": 0.5491,
+          "fp_per_host_day": 0.48
+        },
+        "1": {
+          "threshold": 0.79,
+          "recall": 0.6005,
+          "fp_per_host_day": 0.96
+        },
+        "5": {
+          "threshold": 0.58,
+          "recall": 0.8995,
+          "fp_per_host_day": 4.8
+        }
+      }
+    },
+    "hist_gradient_boosting:1": {
+      "roc_auc": 0.8567,
+      "pr_auc": 0.9223,
+      "brier": 0.2243,
+      "recall_at_fp_budget": {
+        "0.1": {
+          "threshold": null,
+          "recall": 0.0,
+          "fp_per_host_day": null
+        },
+        "0.5": {
+          "threshold": null,
+          "recall": 0.0,
+          "fp_per_host_day": null
+        },
+        "1": {
+          "threshold": 0.99,
+          "recall": 0.6028,
+          "fp_per_host_day": 0.56
+        },
+        "5": {
+          "threshold": 0.54,
+          "recall": 0.9252,
+          "fp_per_host_day": 5.0
+        }
+      }
+    },
+    "xgboost:1": {
+      "roc_auc": 0.8516,
+      "pr_auc": 0.9158,
+      "brier": 0.217,
+      "recall_at_fp_budget": {
+        "0.1": {
+          "threshold": null,
+          "recall": 0.0,
+          "fp_per_host_day": null
+        },
+        "0.5": {
+          "threshold": 0.99,
+          "recall": 0.4556,
+          "fp_per_host_day": 0.36
+        },
+        "1": {
+          "threshold": 0.98,
+          "recall": 0.6051,
+          "fp_per_host_day": 0.8
+        },
+        "5": {
+          "threshold": 0.58,
+          "recall": 0.9369,
+          "fp_per_host_day": 4.96
+        }
+      }
+    },
+    "logistic_regression:2": {
+      "roc_auc": 0.5574,
+      "pr_auc": 0.8376,
+      "brier": 0.3079,
+      "recall_at_fp_budget": {
+        "0.1": {
+          "threshold": 0.9,
+          "recall": 0.2342,
+          "fp_per_host_day": 0.08
+        },
+        "0.5": {
+          "threshold": 0.77,
+          "recall": 0.3608,
+          "fp_per_host_day": 0.48
+        },
+        "1": {
+          "threshold": 0.65,
+          "recall": 0.4198,
+          "fp_per_host_day": 1.0
+        },
+        "5": {
+          "threshold": 0.05,
+          "recall": 0.981,
+          "fp_per_host_day": 3.76
+        }
+      }
+    },
+    "random_forest:2": {
+      "roc_auc": 0.7994,
+      "pr_auc": 0.9355,
+      "brier": 0.1758,
+      "recall_at_fp_budget": {
+        "0.1": {
+          "threshold": 0.74,
+          "recall": 0.5211,
+          "fp_per_host_day": 0.08
+        },
+        "0.5": {
+          "threshold": 0.67,
+          "recall": 0.5823,
+          "fp_per_host_day": 0.48
+        },
+        "1": {
+          "threshold": 0.55,
+          "recall": 0.6519,
+          "fp_per_host_day": 1.0
+        },
+        "5": {
+          "threshold": 0.05,
+          "recall": 1.0,
+          "fp_per_host_day": 3.8
+        }
+      }
+    },
+    "hist_gradient_boosting:2": {
+      "roc_auc": 0.8249,
+      "pr_auc": 0.9427,
+      "brier": 0.1909,
+      "recall_at_fp_budget": {
+        "0.1": {
+          "threshold": 0.98,
+          "recall": 0.4557,
+          "fp_per_host_day": 0.08
+        },
+        "0.5": {
+          "threshold": 0.82,
+          "recall": 0.6013,
+          "fp_per_host_day": 0.44
+        },
+        "1": {
+          "threshold": 0.63,
+          "recall": 0.6878,
+          "fp_per_host_day": 1.0
+        },
+        "5": {
+          "threshold": 0.05,
+          "recall": 0.9304,
+          "fp_per_host_day": 3.08
+        }
+      }
+    },
+    "xgboost:2": {
+      "roc_auc": 0.8113,
+      "pr_auc": 0.9369,
+      "brier": 0.175,
+      "recall_at_fp_budget": {
+        "0.1": {
+          "threshold": 0.96,
+          "recall": 0.4515,
+          "fp_per_host_day": 0.08
+        },
+        "0.5": {
+          "threshold": 0.87,
+          "recall": 0.5422,
+          "fp_per_host_day": 0.44
+        },
+        "1": {
+          "threshold": 0.65,
+          "recall": 0.6878,
+          "fp_per_host_day": 1.0
+        },
+        "5": {
+          "threshold": 0.05,
+          "recall": 0.9726,
+          "fp_per_host_day": 3.6
+        }
+      }
+    },
+    "logistic_regression:3": {
+      "roc_auc": 0.952,
+      "pr_auc": 0.9831,
+      "brier": 0.0963,
+      "recall_at_fp_budget": {
+        "0.1": {
+          "threshold": 0.97,
+          "recall": 0.6442,
+          "fp_per_host_day": 0.08
+        },
+        "0.5": {
+          "threshold": 0.86,
+          "recall": 0.9256,
+          "fp_per_host_day": 0.48
+        },
+        "1": {
+          "threshold": 0.72,
+          "recall": 0.9535,
+          "fp_per_host_day": 1.0
+        },
+        "5": {
+          "threshold": 0.05,
+          "recall": 1.0,
+          "fp_per_host_day": 2.64
+        }
+      }
+    },
+    "random_forest:3": {
+      "roc_auc": 0.9377,
+      "pr_auc": 0.9759,
+      "brier": 0.1037,
+      "recall_at_fp_budget": {
+        "0.1": {
+          "threshold": 0.88,
+          "recall": 0.3442,
+          "fp_per_host_day": 0.08
+        },
+        "0.5": {
+          "threshold": 0.79,
+          "recall": 0.8395,
+          "fp_per_host_day": 0.44
+        },
+        "1": {
+          "threshold": 0.68,
+          "recall": 0.9372,
+          "fp_per_host_day": 1.0
+        },
+        "5": {
+          "threshold": 0.05,
+          "recall": 1.0,
+          "fp_per_host_day": 2.64
+        }
+      }
+    },
+    "hist_gradient_boosting:3": {
+      "roc_auc": 0.9231,
+      "pr_auc": 0.967,
+      "brier": 0.1151,
+      "recall_at_fp_budget": {
+        "0.1": {
+          "threshold": null,
+          "recall": 0.0,
+          "fp_per_host_day": null
+        },
+        "0.5": {
+          "threshold": 0.98,
+          "recall": 0.7209,
+          "fp_per_host_day": 0.48
+        },
+        "1": {
+          "threshold": 0.91,
+          "recall": 0.9023,
+          "fp_per_host_day": 0.84
+        },
+        "5": {
+          "threshold": 0.05,
+          "recall": 0.9977,
+          "fp_per_host_day": 2.16
+        }
+      }
+    },
+    "xgboost:3": {
+      "roc_auc": 0.9441,
+      "pr_auc": 0.9785,
+      "brier": 0.1188,
+      "recall_at_fp_budget": {
+        "0.1": {
+          "threshold": null,
+          "recall": 0.0,
+          "fp_per_host_day": null
+        },
+        "0.5": {
+          "threshold": 0.96,
+          "recall": 0.8,
+          "fp_per_host_day": 0.44
+        },
+        "1": {
+          "threshold": 0.85,
+          "recall": 0.9558,
+          "fp_per_host_day": 0.96
+        },
+        "5": {
+          "threshold": 0.05,
+          "recall": 1.0,
+          "fp_per_host_day": 2.52
+        }
+      }
+    },
+    "logistic_regression:4": {
+      "roc_auc": 0.8211,
+      "pr_auc": 0.9423,
+      "brier": 0.1624,
+      "recall_at_fp_budget": {
+        "0.1": {
+          "threshold": 0.9,
+          "recall": 0.4429,
+          "fp_per_host_day": 0.04
+        },
+        "0.5": {
+          "threshold": 0.05,
+          "recall": 1.0,
+          "fp_per_host_day": 0.32
+        },
+        "1": {
+          "threshold": 0.05,
+          "recall": 1.0,
+          "fp_per_host_day": 0.32
+        },
+        "5": {
+          "threshold": 0.05,
+          "recall": 1.0,
+          "fp_per_host_day": 0.32
+        }
+      }
+    },
+    "random_forest:4": {
+      "roc_auc": 0.7957,
+      "pr_auc": 0.9292,
+      "brier": 0.1724,
+      "recall_at_fp_budget": {
+        "0.1": {
+          "threshold": 0.29,
+          "recall": 0.9417,
+          "fp_per_host_day": 0.08
+        },
+        "0.5": {
+          "threshold": 0.05,
+          "recall": 1.0,
+          "fp_per_host_day": 0.32
+        },
+        "1": {
+          "threshold": 0.05,
+          "recall": 1.0,
+          "fp_per_host_day": 0.32
+        },
+        "5": {
+          "threshold": 0.05,
+          "recall": 1.0,
+          "fp_per_host_day": 0.32
+        }
+      }
+    },
+    "hist_gradient_boosting:4": {
+      "roc_auc": 0.8454,
+      "pr_auc": 0.9481,
+      "brier": 0.1863,
+      "recall_at_fp_budget": {
+        "0.1": {
+          "threshold": 0.3,
+          "recall": 0.9417,
+          "fp_per_host_day": 0.08
+        },
+        "0.5": {
+          "threshold": 0.05,
+          "recall": 0.9814,
+          "fp_per_host_day": 0.2
+        },
+        "1": {
+          "threshold": 0.05,
+          "recall": 0.9814,
+          "fp_per_host_day": 0.2
+        },
+        "5": {
+          "threshold": 0.05,
+          "recall": 0.9814,
+          "fp_per_host_day": 0.2
+        }
+      }
+    },
+    "xgboost:4": {
+      "roc_auc": 0.8737,
+      "pr_auc": 0.9582,
+      "brier": 0.1606,
+      "recall_at_fp_budget": {
+        "0.1": {
+          "threshold": 0.38,
+          "recall": 0.9441,
+          "fp_per_host_day": 0.08
+        },
+        "0.5": {
+          "threshold": 0.05,
+          "recall": 0.9883,
+          "fp_per_host_day": 0.32
+        },
+        "1": {
+          "threshold": 0.05,
+          "recall": 0.9883,
+          "fp_per_host_day": 0.32
+        },
+        "5": {
+          "threshold": 0.05,
+          "recall": 0.9883,
+          "fp_per_host_day": 0.32
+        }
+      }
+    }
+  },
+  "models": {
+    "logistic_regression": {
+      "roc_auc": 0.7223,
+      "pr_auc": 0.8583,
+      "prevalence": 0.6727,
+      "operating_threshold": 0.98,
+      "recall_at_fp_budget": {
+        "0.1": {
+          "threshold": 0.99,
+          "recall": 0.1731,
+          "fp_per_host_day": 0.04
+        },
+        "0.5": {
+          "threshold": 0.98,
+          "recall": 0.1855,
+          "fp_per_host_day": 0.36
+        },
+        "1": {
+          "threshold": 0.98,
+          "recall": 0.1855,
+          "fp_per_host_day": 0.36
+        },
+        "5": {
+          "threshold": 0.75,
+          "recall": 0.5688,
+          "fp_per_host_day": 4.76
+        }
+      },
+      "recall_by_family": {
+        "anti_mad": {
+          "windows": 25,
+          "recall": 0.0
+        },
+        "legacy": {
+          "windows": 2067,
+          "recall": 0.194
+        },
+        "rigid": {
+          "windows": 44,
+          "recall": 0.1136
+        },
+        "uniform": {
+          "windows": 53,
+          "recall": 0.0
+        }
+      },
+      "recall_by_framework": {
+        "custom": {
+          "windows": 69,
+          "recall": 0.0725
+        },
+        "legacy": {
+          "windows": 2067,
+          "recall": 0.194
+        },
+        "sliver": {
+          "windows": 53,
+          "recall": 0.0
+        }
+      },
+      "calibration": {
+        "brier": 0.2193,
+        "reliability": [
+          {
+            "bin": "0.0-0.1",
+            "n": 160,
+            "predicted": 0.0678,
+            "observed": 0.4437
+          },
+          {
+            "bin": "0.1-0.2",
+            "n": 348,
+            "predicted": 0.1496,
+            "observed": 0.5776
+          },
+          {
+            "bin": "0.2-0.3",
+            "n": 295,
+            "predicted": 0.2514,
+            "observed": 0.5288
+          },
+          {
+            "bin": "0.3-0.4",
+            "n": 270,
+            "predicted": 0.3505,
+            "observed": 0.4444
+          },
+          {
+            "bin": "0.4-0.5",
+            "n": 243,
+            "predicted": 0.4466,
+            "observed": 0.4198
+          },
+          {
+            "bin": "0.5-0.6",
+            "n": 228,
+            "predicted": 0.5498,
+            "observed": 0.5175
+          },
+          {
+            "bin": "0.6-0.7",
+            "n": 182,
+            "predicted": 0.6524,
+            "observed": 0.5385
+          },
+          {
+            "bin": "0.7-0.8",
+            "n": 230,
+            "predicted": 0.7485,
+            "observed": 0.6696
+          },
+          {
+            "bin": "0.8-0.9",
+            "n": 328,
+            "predicted": 0.8568,
+            "observed": 0.8659
+          },
+          {
+            "bin": "0.9-1.0",
+            "n": 970,
+            "predicted": 0.9649,
+            "observed": 0.9124
+          }
+        ]
+      }
+    },
+    "random_forest": {
+      "roc_auc": 0.8173,
+      "pr_auc": 0.9143,
+      "prevalence": 0.6727,
+      "operating_threshold": 0.84,
+      "recall_at_fp_budget": {
+        "0.1": {
+          "threshold": 0.91,
+          "recall": 0.3709,
+          "fp_per_host_day": 0.0
+        },
+        "0.5": {
+          "threshold": 0.86,
+          "recall": 0.5112,
+          "fp_per_host_day": 0.48
+        },
+        "1": {
+          "threshold": 0.84,
+          "recall": 0.5555,
+          "fp_per_host_day": 0.8
+        },
+        "5": {
+          "threshold": 0.65,
+          "recall": 0.7857,
+          "fp_per_host_day": 4.68
+        }
+      },
+      "recall_by_family": {
+        "anti_mad": {
+          "windows": 25,
+          "recall": 0.0
+        },
+        "legacy": {
+          "windows": 2067,
+          "recall": 0.5718
+        },
+        "rigid": {
+          "windows": 44,
+          "recall": 0.7727
+        },
+        "uniform": {
+          "windows": 53,
+          "recall": 0.0
+        }
+      },
+      "recall_by_framework": {
+        "custom": {
+          "windows": 69,
+          "recall": 0.4928
+        },
+        "legacy": {
+          "windows": 2067,
+          "recall": 0.5718
+        },
+        "sliver": {
+          "windows": 53,
+          "recall": 0.0
+        }
+      },
+      "calibration": {
+        "brier": 0.1667,
+        "reliability": [
+          {
+            "bin": "0.0-0.1",
+            "n": 21,
+            "predicted": 0.0738,
+            "observed": 0.4762
+          },
+          {
+            "bin": "0.1-0.2",
+            "n": 117,
+            "predicted": 0.1527,
+            "observed": 0.3761
+          },
+          {
+            "bin": "0.2-0.3",
+            "n": 166,
+            "predicted": 0.2564,
+            "observed": 0.3795
+          },
+          {
+            "bin": "0.3-0.4",
+            "n": 220,
+            "predicted": 0.3535,
+            "observed": 0.4182
+          },
+          {
+            "bin": "0.4-0.5",
+            "n": 307,
+            "predicted": 0.4493,
+            "observed": 0.2638
+          },
+          {
+            "bin": "0.5-0.6",
+            "n": 221,
+            "predicted": 0.5551,
+            "observed": 0.448
+          },
+          {
+            "bin": "0.6-0.7",
+            "n": 350,
+            "predicted": 0.6521,
+            "observed": 0.5314
+          },
+          {
+            "bin": "0.7-0.8",
+            "n": 385,
+            "predicted": 0.748,
+            "observed": 0.7091
+          },
+          {
+            "bin": "0.8-0.9",
+            "n": 628,
+            "predicted": 0.8596,
+            "observed": 0.8041
+          },
+          {
+            "bin": "0.9-1.0",
+            "n": 839,
+            "predicted": 0.974,
+            "observed": 0.9964
+          }
+        ]
+      }
+    },
+    "hist_gradient_boosting": {
+      "roc_auc": 0.8465,
+      "pr_auc": 0.9283,
+      "prevalence": 0.6727,
+      "operating_threshold": 0.99,
+      "recall_at_fp_budget": {
+        "0.1": {
+          "threshold": null,
+          "recall": 0.0,
+          "fp_per_host_day": null
+        },
+        "0.5": {
+          "threshold": null,
+          "recall": 0.0,
+          "fp_per_host_day": null
+        },
+        "1": {
+          "threshold": 0.99,
+          "recall": 0.5468,
+          "fp_per_host_day": 0.84
+        },
+        "5": {
+          "threshold": 0.88,
+          "recall": 0.7876,
+          "fp_per_host_day": 4.96
+        }
+      },
+      "recall_by_family": {
+        "anti_mad": {
+          "windows": 25,
+          "recall": 0.84
+        },
+        "legacy": {
+          "windows": 2067,
+          "recall": 0.5404
+        },
+        "rigid": {
+          "windows": 44,
+          "recall": 0.7955
+        },
+        "uniform": {
+          "windows": 53,
+          "recall": 0.4528
+        }
+      },
+      "recall_by_framework": {
+        "custom": {
+          "windows": 69,
+          "recall": 0.8116
+        },
+        "legacy": {
+          "windows": 2067,
+          "recall": 0.5404
+        },
+        "sliver": {
+          "windows": 53,
+          "recall": 0.4528
+        }
+      },
+      "calibration": {
+        "brier": 0.1828,
+        "reliability": [
+          {
+            "bin": "0.0-0.1",
+            "n": 360,
+            "predicted": 0.0415,
+            "observed": 0.2528
+          },
+          {
+            "bin": "0.1-0.2",
+            "n": 157,
+            "predicted": 0.143,
+            "observed": 0.2866
+          },
+          {
+            "bin": "0.2-0.3",
+            "n": 94,
+            "predicted": 0.2481,
+            "observed": 0.3085
+          },
+          {
+            "bin": "0.3-0.4",
+            "n": 84,
+            "predicted": 0.354,
+            "observed": 0.3452
+          },
+          {
+            "bin": "0.4-0.5",
+            "n": 85,
+            "predicted": 0.4533,
+            "observed": 0.5059
+          },
+          {
+            "bin": "0.5-0.6",
+            "n": 96,
+            "predicted": 0.5473,
+            "observed": 0.4688
+          },
+          {
+            "bin": "0.6-0.7",
+            "n": 88,
+            "predicted": 0.6575,
+            "observed": 0.4091
+          },
+          {
+            "bin": "0.7-0.8",
+            "n": 107,
+            "predicted": 0.7515,
+            "observed": 0.5234
+          },
+          {
+            "bin": "0.8-0.9",
+            "n": 218,
+            "predicted": 0.8571,
+            "observed": 0.6284
+          },
+          {
+            "bin": "0.9-1.0",
+            "n": 1965,
+            "predicted": 0.9846,
+            "observed": 0.8539
+          }
+        ]
+      }
+    },
+    "xgboost": {
+      "roc_auc": 0.8492,
+      "pr_auc": 0.9306,
+      "prevalence": 0.6727,
+      "operating_threshold": 0.99,
+      "recall_at_fp_budget": {
+        "0.1": {
+          "threshold": null,
+          "recall": 0.0,
+          "fp_per_host_day": null
+        },
+        "0.5": {
+          "threshold": null,
+          "recall": 0.0,
+          "fp_per_host_day": null
+        },
+        "1": {
+          "threshold": 0.99,
+          "recall": 0.4678,
+          "fp_per_host_day": 0.64
+        },
+        "5": {
+          "threshold": 0.83,
+          "recall": 0.799,
+          "fp_per_host_day": 4.96
+        }
+      },
+      "recall_by_family": {
+        "anti_mad": {
+          "windows": 25,
+          "recall": 0.52
+        },
+        "legacy": {
+          "windows": 2067,
+          "recall": 0.4649
+        },
+        "rigid": {
+          "windows": 44,
+          "recall": 0.7727
+        },
+        "uniform": {
+          "windows": 53,
+          "recall": 0.3019
+        }
+      },
+      "recall_by_framework": {
+        "custom": {
+          "windows": 69,
+          "recall": 0.6812
+        },
+        "legacy": {
+          "windows": 2067,
+          "recall": 0.4649
+        },
+        "sliver": {
+          "windows": 53,
+          "recall": 0.3019
+        }
+      },
+      "calibration": {
+        "brier": 0.1778,
+        "reliability": [
+          {
+            "bin": "0.0-0.1",
+            "n": 157,
+            "predicted": 0.0542,
+            "observed": 0.3121
+          },
+          {
+            "bin": "0.1-0.2",
+            "n": 161,
+            "predicted": 0.1439,
+            "observed": 0.2795
+          },
+          {
+            "bin": "0.2-0.3",
+            "n": 128,
+            "predicted": 0.251,
+            "observed": 0.1953
+          },
+          {
+            "bin": "0.3-0.4",
+            "n": 116,
+            "predicted": 0.3524,
+            "observed": 0.3448
+          },
+          {
+            "bin": "0.4-0.5",
+            "n": 134,
+            "predicted": 0.4485,
+            "observed": 0.3582
+          },
+          {
+            "bin": "0.5-0.6",
+            "n": 130,
+            "predicted": 0.55,
+            "observed": 0.3923
+          },
+          {
+            "bin": "0.6-0.7",
+            "n": 124,
+            "predicted": 0.6524,
+            "observed": 0.4839
+          },
+          {
+            "bin": "0.7-0.8",
+            "n": 165,
+            "predicted": 0.7505,
+            "observed": 0.4788
+          },
+          {
+            "bin": "0.8-0.9",
+            "n": 286,
+            "predicted": 0.8568,
+            "observed": 0.5839
+          },
+          {
+            "bin": "0.9-1.0",
+            "n": 1853,
+            "predicted": 0.9798,
+            "observed": 0.877
+          }
+        ]
+      }
+    }
+  }
+}

@@ -109,3 +109,46 @@ def test_agent_end_to_end_live_flow_evaluation() -> None:
             assert f["process_sha256"] == "a" * 64
             assert f["threat_score"] >= 0.90
             assert f["mitigated"] is True
+
+
+def test_idle_gap_splits_flow_into_separate_sessions() -> None:
+    """A two-hour silence must not become a two-hour inter-arrival observation."""
+    cap = LivePacketCapture(local_ips={"10.0.1.15"}, max_flows=16, flow_idle_seconds=600.0)
+
+    for i in range(10):
+        cap.ingest_packet(1000.0 + i * 10.0, "10.0.1.15", 51000, "203.0.113.9", 443, b"A" * 128)
+    resume = 1000.0 + 10 * 10.0 + 7200.0
+    for i in range(10):
+        cap.ingest_packet(resume + i * 10.0, "10.0.1.15", 51000, "203.0.113.9", 443, b"A" * 128)
+
+    ready = cap.extract_ready_flows(min_bursts=8)
+    assert len(ready) == 2, [(state.flow_key, features.n_bursts) for state, features in ready]
+    for _state, features in ready:
+        assert features.iat_median <= 10.001, features.iat_median
+
+
+def test_lru_eviction_keeps_evidence_instead_of_dropping_it() -> None:
+    """Bounded flow table pressure must retire flows, never discard their bursts."""
+    cap = LivePacketCapture(local_ips={"10.0.1.15"}, max_flows=2, flow_idle_seconds=3600.0)
+    targets = ["203.0.113.1", "203.0.113.2", "203.0.113.3"]
+    for index, destination in enumerate(targets):
+        for i in range(10):
+            cap.ingest_packet(
+                1000.0 + index * 1000.0 + i * 10.0,
+                "10.0.1.15", 51000 + index, destination, 443, b"A" * 128,
+            )
+
+    ready = cap.extract_ready_flows(min_bursts=8)
+    assert sorted(state.dst_ip for state, _ in ready) == targets
+
+
+def test_sweep_retires_quiet_flows_without_new_packets() -> None:
+    """A flow that stops sending must still be reported after the idle timeout."""
+    cap = LivePacketCapture(local_ips={"10.0.1.15"}, flow_idle_seconds=120.0)
+    for i in range(10):
+        cap.ingest_packet(1000.0 + i * 10.0, "10.0.1.15", 51000, "203.0.113.9", 443, b"A" * 128)
+
+    assert cap.sweep(2000.0) == 1
+    ready = cap.extract_ready_flows(min_bursts=8)
+    assert len(ready) == 1
+    assert cap.sweep(2000.0) == 0

@@ -2,8 +2,9 @@
 C2 Classification & Explainability Engine for Uncloak (Feature Schema v1).
 Evaluates frozen 12-feature FlowFeaturesV1 vectors using, in order of preference:
 
-  1. an ONNX model (calibrated Random Forest, ``c2_model_v1.onnx``) via onnxruntime,
-  2. safe JSON linear weights (``c2_model_v1.json``, StandardScaler folded in),
+  1. the bundled safe JSON XGBoost tree model (``c2_model_v2.json``) trained on
+     the combined legacy and Windows 11 hard-pilot corpus,
+  2. an optional ONNX model or legacy safe JSON linear weights (compatibility),
   3. the calibrated v1 statistical heuristics (no model file available).
 
 Model files are never unpickled. ``explain_prediction`` returns the top-3 features
@@ -113,14 +114,17 @@ class C2Predictor:
             if env_path:
                 self.model_path = Path(env_path)
             else:
-                self.model_path = Path(__file__).resolve().parent / "c2_model_v1.json"
+                self.model_path = Path(__file__).resolve().parent / "c2_model_v2.json"
         else:
             self.model_path = Path(model_path)
 
         self.model: Optional[Any] = None  # onnxruntime.InferenceSession when an ONNX model is loaded
         self.weights: Optional[dict[str, Any]] = None
+        self._tree_model: Optional[dict[str, Any]] = None
         self.backend: str = "heuristic"
         self.transforms: dict[str, str] = {}
+        self.excluded_features: set[str] = set()
+        self.thresholds: dict[str, float] = {}
         self.baseline_raw: dict[str, float] = dict(DEFAULT_BENIGN_BASELINE)
         self.metadata: dict[str, Any] = {}
         self._onnx_input: str = ""
@@ -149,22 +153,45 @@ class C2Predictor:
         try:
             with open(path, "r", encoding="utf-8") as f:
                 weights = json.load(f)
-            coef = weights.get("coef")
-            if not isinstance(coef, list) or len(coef) != len(FEATURE_NAMES_V1):
-                raise ValueError("coef must be a list of 12 floats")
             names = weights.get("feature_names", FEATURE_NAMES_V1)
             if list(names) != FEATURE_NAMES_V1:
                 raise ValueError("feature_names do not match Feature Schema v1")
+            model_type = str(weights.get("model_type", "logistic_regression"))
+            if model_type == "xgboost_json":
+                trees = weights.get("trees")
+                if not isinstance(trees, list) or not trees:
+                    raise ValueError("xgboost_json requires a non-empty trees list")
+                for tree in trees:
+                    if not isinstance(tree, dict) or "left" not in tree or "leaf" not in tree:
+                        raise ValueError("malformed tree record in xgboost_json model")
+                self._tree_model = {
+                    "base_margin": float(weights.get("base_margin", 0.0)),
+                    "trees": trees,
+                }
+            else:
+                coef = weights.get("coef")
+                if not isinstance(coef, list) or len(coef) != len(FEATURE_NAMES_V1):
+                    raise ValueError("coef must be a list of 12 floats")
+                self._tree_model = None
         except Exception as exc:
             logger.warning("Failed reading JSON weights at %s: %s", path, exc)
             return False
         self.weights = weights
         self.transforms = dict(weights.get("transforms", {}))
+        excluded = weights.get("excluded_features") or []
+        self.excluded_features = {str(name) for name in excluded} if isinstance(excluded, list) else set()
+        raw_thresholds = weights.get("thresholds")
+        self.thresholds = (
+            {str(k): float(v) for k, v in raw_thresholds.items() if isinstance(v, (int, float))}
+            if isinstance(raw_thresholds, dict)
+            else {}
+        )
         self._set_baseline(weights.get("baseline"))
-        self.metadata = {k: v for k, v in weights.items() if k not in ("coef", "intercept", "baseline")}
+        self.metadata = {k: v for k, v in weights.items() if k not in ("coef", "intercept", "baseline", "trees")}
+        self.model = None
         self.backend = "json"
         self.model_path = path
-        logger.info("Loaded C2 JSON model weights from %s", path)
+        logger.info("Loaded C2 JSON model weights from %s (%s)", path, model_type)
         return True
 
     def _load_onnx(self, path: Path) -> bool:
@@ -185,6 +212,14 @@ class C2Predictor:
         self.model = sess
         self._onnx_input = sess.get_inputs()[0].name
         self.transforms = json.loads(meta.get("transforms", "{}"))
+        try:
+            excluded = json.loads(meta.get("excluded_features", "[]"))
+            self.excluded_features = {str(name) for name in excluded} if isinstance(excluded, list) else set()
+        except (TypeError, ValueError):
+            self.excluded_features = set()
+        self.thresholds = {}
+        self._tree_model = None
+        self.weights = None
         self._set_baseline(json.loads(meta["baseline"]) if "baseline" in meta else None)
         self.metadata = meta
         self.backend = "onnx"
@@ -202,11 +237,13 @@ class C2Predictor:
         self.baseline_raw = raw
 
     def _transform(self, matrix: np.ndarray) -> np.ndarray:
-        """Applies the training-time feature transforms (log1p on heavy-tailed columns)."""
+        """Applies training-time transforms, including excluded host-context masking."""
         out = np.array(matrix, dtype=np.float64, copy=True)
         for j, name in enumerate(FEATURE_NAMES_V1):
             if self.transforms.get(name) == "log1p":
                 out[:, j] = np.log1p(np.clip(out[:, j], 0.0, None))
+            if name in self.excluded_features:
+                out[:, j] = 0.0
         return out
 
     def predict_v1(
@@ -223,13 +260,16 @@ class C2Predictor:
 
         proba = self._score_matrix(vector, host_context_known=host_context_known)[0]
 
-        if proba >= 0.88:
+        critical_threshold = float(self.thresholds.get("critical", 0.88))
+        high_threshold = float(self.thresholds.get("high", 0.75))
+        evaluating_threshold = float(self.thresholds.get("evaluating", 0.48))
+        if proba >= critical_threshold:
             level = "CRITICAL"
             is_c2 = True
-        elif proba >= 0.75:
+        elif proba >= high_threshold:
             level = "HIGH"
             is_c2 = True
-        elif proba >= 0.48:
+        elif proba >= evaluating_threshold:
             level = "EVALUATING"
             is_c2 = False
         else:
@@ -269,12 +309,45 @@ class C2Predictor:
                 return self._score_onnx(matrix)
             except Exception as exc:  # pragma: no cover - runtime safety net
                 logger.warning("ONNX inference failed (%s); falling back", exc)
+        if self._tree_model is not None:
+            return self._score_xgboost_matrix(matrix)
         if self.weights is not None:
             return [self._score_from_json_weights(row) for row in matrix]
         return [
             self._calibrated_v1_score(dict(zip(FEATURE_NAMES_V1, map(float, row), strict=True)), host_context_known)
             for row in matrix
         ]
+
+    def _score_xgboost_matrix(self, matrix: np.ndarray) -> list[float]:
+        """Evaluates the exported XGBoost boosted trees in pure Python/NumPy."""
+        assert self._tree_model is not None
+        base_margin = float(self._tree_model["base_margin"])
+        trees = self._tree_model["trees"]
+        transformed = self._transform(matrix).astype(np.float32)
+        probabilities: list[float] = []
+        for row in transformed:
+            values = [float(v) for v in row]
+            margin = base_margin
+            for tree in trees:
+                left = tree["left"]
+                right = tree["right"]
+                features = tree["feature"]
+                thresholds = tree["threshold"]
+                leaves = tree["leaf"]
+                default_left = tree["default_left"]
+                node = 0
+                while left[node] != -1:
+                    value = values[features[node]]
+                    if math.isnan(value):
+                        node = left[node] if default_left[node] else right[node]
+                    elif value < thresholds[node]:
+                        node = left[node]
+                    else:
+                        node = right[node]
+                margin += leaves[node]
+            proba = 1.0 / (1.0 + math.exp(-max(-30.0, min(30.0, margin))))
+            probabilities.append(min(0.999, max(0.001, proba)))
+        return probabilities
 
     def _score_onnx(self, matrix: np.ndarray) -> list[float]:
         x = self._transform(matrix).astype(np.float32)
@@ -318,7 +391,7 @@ class C2Predictor:
         f = _to_feature_dict(features)
         x = np.array([f[name] for name in FEATURE_NAMES_V1], dtype=np.float64)
 
-        if self.backend == "json" and self.weights is not None:
+        if self.backend == "json" and self.weights is not None and self._tree_model is None:
             coef = np.array(self.weights["coef"], dtype=np.float64)
             base = self._transform(np.array([[self.baseline_raw[n] for n in FEATURE_NAMES_V1]]))[0]
             contrib = coef * (self._transform(x.reshape(1, -1))[0] - base)
@@ -460,7 +533,7 @@ class C2Predictor:
             zone = "AppData/Local" if path_class == 1 else "Temp/Downloads/Public"
             reasons.append(f"High-Risk Userland Execution Path ({zone})")
 
-        if proba < 0.48:
+        if proba < float(self.thresholds.get("high", 0.48)):
             return (
                 ["Stochastic Human / Organic Traffic Dispersion" if mad > 0.30 else "Expected Vendor Baseline Cadence"],
                 "Organic / Benign Traffic",
@@ -468,12 +541,12 @@ class C2Predictor:
             )
 
         # Determine C2 / Technique attribution hint (kept crisp for terminal tables & cards)
-        if iat_med <= 5.5 and raw_ip == 1:
-            hint = "East-West SMB Lateral Pivot"
-            mitre = "T1021.002 (SMB) / T1071"
-        elif conn_burst <= 0.25 and raw_ip == 1:
+        if conn_burst <= 0.25 and raw_ip == 1:
             hint = "Sliver mTLS / Raw-IP C2"
             mitre = "T1071.001 (Web) / T1573.002"
+        elif iat_med <= 5.5 and raw_ip == 1:
+            hint = "East-West SMB Lateral Pivot"
+            mitre = "T1021.002 (SMB) / T1071"
         elif conn_burst > 0.25:
             hint = "Cobalt Strike Malleable HTTPS"
             mitre = "T1071.001 (Web) / T1090.004"

@@ -109,3 +109,7 @@ debug_*.py
 do_insert_filters.py
 generate_fresh_test_render.py
 update_test.py
+
+# Packaging definition and final documentation screenshots
+!packaging/*.spec
+!docs/screenshots/*.png

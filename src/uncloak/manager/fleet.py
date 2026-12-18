@@ -5,6 +5,7 @@ Coordinates enterprise endpoint fleet health, cross-host campaign correlation, a
 
 from __future__ import annotations
 
+import hashlib
 import json
 import threading
 import time
@@ -18,12 +19,14 @@ from uncloak.ui.cockpit import FlowEntry, get_demo_flows
 class FleetManager:
     """Thread-safe central coordinator for enterprise endpoints and threat correlation."""
 
-    def __init__(self) -> None:
+    def __init__(self, demo: bool = True) -> None:
         self.lock = threading.Lock()
+        self.demo_mode = bool(demo)
         self.start_time = time.time()
         self.selected_host_id: str = "host-win-prod-srv01"
         self.selected_pid: int = 5824
         self.active_tab: str = "fleet"  # fleet, campaign, drilldown
+        self.live_alerts: list[dict[str, Any]] = []
 
         # Initialize Enterprise Endpoints
         self.hosts: dict[str, HostEndpoint] = {
@@ -616,11 +619,15 @@ class FleetManager:
         }
 
         # Host Running Processes & Historical Connection Logs
-        self.host_processes: dict[str, list[dict[str, Any]]] = self._init_default_processes()
         self.ledger = ConnectionLedger()
-        self.host_connection_history: dict[str, list[dict[str, Any]]] = self._init_default_connection_history()
-        for h_id, recs in self.host_connection_history.items():
-            self.ledger.seed_initial_records(h_id, recs)
+        if self.demo_mode:
+            self.host_processes: dict[str, list[dict[str, Any]]] = self._init_default_processes()
+            self.host_connection_history: dict[str, list[dict[str, Any]]] = self._init_default_connection_history()
+            for h_id, recs in self.host_connection_history.items():
+                self.ledger.seed_initial_records(h_id, recs)
+        else:
+            self.host_processes = {}
+            self.host_connection_history = {}
 
         # Host-Specific Flows
         self.host_flows: dict[str, list[FlowEntry]] = {
@@ -764,6 +771,18 @@ class FleetManager:
                 ),
             ],
         }
+
+        if not self.demo_mode:
+            # Live mode starts empty: only enrolled endpoints that actually check in
+            # are displayed. Demo fixtures remain strictly isolated behind --demo.
+            self.hosts = {}
+            self.campaigns = {}
+            self.host_processes = {}
+            self.host_connection_history = {}
+            self.host_flows = {}
+            self._demo_online_host_ids = set()
+            self.selected_host_id = ""
+            self.selected_pid = 0
 
     def get_fleet_summary(self) -> dict[str, Any]:
         """Returns fleet health statistics and active alerts."""
@@ -1096,13 +1115,21 @@ class FleetManager:
                 host = self.hosts[host_id]
                 host.last_heartbeat = time.time()
                 host.status = "ONLINE"
+                host.hostname = hostname or host.hostname
+                host.ip_address = ip_address or host.ip_address
+                host.os_version = os_version or host.os_version
+                host.agent_version = agent_version or host.agent_version
                 host.active_sockets_count = active_sockets or host.active_sockets_count
+                if isinstance(payload.get("cpu_percent"), (int, float)):
+                    host.cpu_percent = float(payload["cpu_percent"])
+                if isinstance(payload.get("ram_mb"), (int, float)):
+                    host.ram_mb = float(payload["ram_mb"])
             else:
                 self.hosts[host_id] = HostEndpoint(
                     host_id=host_id,
                     hostname=hostname,
                     ip_address=ip_address,
-                    subnet="Local Monitored Endpoints",
+                    subnet="Monitored Endpoints",
                     os_version=os_version,
                     agent_version=agent_version,
                     status="ONLINE",
@@ -1112,10 +1139,14 @@ class FleetManager:
                     active_sockets_count=active_sockets or 14,
                     isolated_beacons_count=0,
                     c2_framework=None,
-                    cpu_percent=0.6,
-                    ram_mb=7.2,
+                    cpu_percent=float(payload.get("cpu_percent") or 0.0),
+                    ram_mb=float(payload.get("ram_mb") or 0.0),
                 )
-                if host_id not in self.host_flows:
+                self.host_flows.setdefault(host_id, [])
+                if not self.selected_host_id:
+                    self.selected_host_id = host_id
+                    self.selected_pid = 0
+                if self.demo_mode and not self.host_flows[host_id]:
                     self.host_flows[host_id] = [
                         FlowEntry(
                             flow_id=f"f_{host_id}_01",
@@ -1152,6 +1183,183 @@ class FleetManager:
                             bytes_transferred=45200,
                         )
                     ]
+
+    def ingest_finding(self, host_id: str, finding: dict[str, Any]) -> Optional[dict[str, Any]]:
+        """Ingests a real endpoint detection/containment finding into live fleet state."""
+        with self.lock:
+            host = self.hosts.get(host_id)
+            if host is None:
+                return None
+            now = time.time()
+            score = float(finding.get("threat_score", 0.0) or 0.0)
+            verdict = str(finding.get("verdict") or finding.get("confidence_level") or "HIGH").upper()
+            is_threat = verdict in ("CRITICAL", "HIGH")
+            mitigated = bool(finding.get("mitigated", False))
+            pid = int(finding.get("pid", 0) or 0)
+            src_ip = str(finding.get("src_ip") or host.ip_address)
+            src_port = int(finding.get("src_port", 0) or 0)
+            dst_ip = str(finding.get("dst_ip") or "0.0.0.0")
+            dst_port = int(finding.get("dst_port", 0) or 0)
+            process_name = str(finding.get("process_name") or "unknown")
+            exe_path = str(finding.get("executable_path") or finding.get("process_path") or "")
+            is_signed = bool(finding.get("is_signed", False))
+            sha256 = str(finding.get("process_sha256") or finding.get("sha256") or "")
+            proc_guid = str(finding.get("process_guid") or "")
+            ja4 = str(finding.get("ja4") or "")
+            sni = str(finding.get("sni") or "")
+            flow_key = str(finding.get("flow_key") or f"{host_id}:{pid}:{dst_ip}:{dst_port}")
+            features = finding.get("features") or finding.get("feature_vector_v1") or {}
+            features = {str(k): float(v) for k, v in features.items() if isinstance(v, (int, float))}
+            framework = str(finding.get("c2_framework") or "Periodic C2 Beacon")
+            mitre = str(finding.get("mitre_technique") or "T1071.001")
+            reasons = finding.get("reasons") or finding.get("top_features") or []
+            reason_text = " | ".join(str(x) for x in reasons[:3]) if isinstance(reasons, list) else str(reasons)
+
+            iat_median = float(features.get("iat_median", 0.0) or 0.0)
+            iat_mad = float(features.get("iat_mad_ratio", 0.0) or 0.0)
+            iat_iqr = float(features.get("iat_iqr_ratio", 0.0) or 0.0)
+            skew = float(features.get("iat_bowley_skew", 0.0) or 0.0)
+            conn_per_burst = float(features.get("conn_per_burst", 1.0) or 1.0)
+            bursts = int(features.get("n_bursts", 0) or 0)
+            ts_label = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(now))
+
+            existing = next((f for f in self.host_flows.get(host_id, []) if f.flow_id == flow_key), None)
+            flow_kwargs = dict(
+                flow_id=flow_key,
+                pid=pid,
+                process_name=process_name,
+                is_signed=is_signed,
+                src_ip=src_ip,
+                src_port=src_port,
+                dst_ip=dst_ip,
+                dst_port=dst_port,
+                sni=sni,
+                interval_str=f"{iat_median:.1f}s" if iat_median > 0 else "Asynch",
+                sparkline="▄ ▄ ▄ ▄",
+                jitter_str=f"MAD {iat_mad:.3f}",
+                jitter_pct=f"{iat_mad * 100:.1f}%",
+                payload_str=f"{int(features.get('size_out_median', 0) or 0)} B",
+                threat_score=score,
+                threat_label="SEVERED" if mitigated else ("CRIT" if verdict == "CRITICAL" else "HIGH"),
+                is_threat=is_threat,
+                c2_framework=framework,
+                binary_path=exe_path,
+                command_line="",
+                parent_process="",
+                sig_info="Authenticode Verified" if is_signed else "Unsigned Binary",
+                sha256=sha256,
+                process_guid=proc_guid,
+                ja4_fingerprint=ja4 or "N/A",
+                heuristic_signals=reason_text,
+                detection_reasons=reason_text,
+                bursts=f"{bursts} bursts",
+                user_context="ENDPOINT\\live",
+                is_severed=mitigated,
+                mitre_technique=mitre,
+                state="SEVERED (Kernel TCB Dropped)" if mitigated else "ESTABLISHED",
+                packets=bursts,
+                bytes_transferred=int(features.get("size_out_median", 0) * bursts),
+                first_seen=ts_label,
+                last_seen=ts_label,
+                duration="live",
+                iat_mad_ratio=f"{iat_mad:.3f} ({'Rigid Clockwork' if iat_mad <= 0.18 else 'Jittered'})",
+                iat_iqr_ratio=f"{iat_iqr:.3f}",
+                bowley_skew=f"{skew:+.2f}",
+                conn_per_burst=f"{conn_per_burst:.2f}",
+                features_v1=features or None,
+            )
+            if existing is not None:
+                for key, value in flow_kwargs.items():
+                    setattr(existing, key, value)
+                flow = existing
+            else:
+                flow = FlowEntry(**flow_kwargs)
+                self.host_flows.setdefault(host_id, []).append(flow)
+                if len(self.host_flows[host_id]) > 200:
+                    self.host_flows[host_id] = self.host_flows[host_id][-200:]
+            if not self.selected_host_id:
+                self.selected_host_id = host_id
+                self.selected_pid = pid
+            if self.selected_pid == 0:
+                self.selected_pid = pid
+
+            host.last_heartbeat = max(host.last_heartbeat, now)
+            host.threat_score = max(float(host.threat_score), score)
+            host.threat_level = "CRITICAL" if verdict == "CRITICAL" else ("HIGH" if verdict == "HIGH" else "HEALTHY")
+            host.c2_framework = framework
+            if not mitigated:
+                host.isolated_beacons_count = max(host.isolated_beacons_count, 1)
+
+            # Correlate live findings by destination/framework into a campaign card.
+            camp_id = "camp-live-" + hashlib.sha1(f"{framework}|{dst_ip}:{dst_port}".encode("utf-8")).hexdigest()[:8]
+            camp = self.campaigns.get(camp_id)
+            if camp is None:
+                self.campaigns[camp_id] = CampaignCluster(
+                    campaign_id=camp_id,
+                    name=f"LIVE: {framework} -> {dst_ip}:{dst_port}",
+                    c2_framework=framework,
+                    ja4_fingerprint=ja4 or "N/A",
+                    cadence_profile=f"{iat_median:.1f}s (MAD {iat_mad:.3f})",
+                    affected_hosts=[host.hostname],
+                    target_destination=f"{dst_ip}:{dst_port}",
+                    threat_score=score,
+                    status="CONTAINED" if mitigated else "ACTIVE_INTRUSION",
+                )
+            else:
+                if host.hostname not in camp.affected_hosts:
+                    camp.affected_hosts.append(host.hostname)
+                camp.threat_score = max(camp.threat_score, score)
+                if mitigated and camp.status == "ACTIVE_INTRUSION":
+                    camp.status = "CONTAINED"
+
+            alert_base = {
+                "timestamp": ts_label,
+                "ageLabel": "live",
+                "ageHours": 0.0,
+                "tier": "Tier-2",
+                "hostId": host.host_id,
+                "hostname": host.hostname,
+                "hostIp": host.ip_address,
+                "processName": process_name,
+                "processPath": exe_path,
+                "pid": pid,
+                "auth": "Signed PE" if is_signed else "Unsigned PE",
+                "sha256": sha256,
+                "parentProc": "",
+                "userSid": "ENDPOINT\\live",
+                "remoteEndpoint": f"{dst_ip}:{dst_port}",
+                "framework": framework,
+                "score": score,
+                "bursts": bursts,
+                "iatMedian": round(iat_median, 3),
+                "iatMad": round(iat_mad, 4),
+                "skew": f"{skew:+.2f}",
+                "bytesOut": f"{int(features.get('size_out_median', 0) or 0)} B",
+                "bytesIn": f"{int(features.get('size_in_median', 0) or 0)} B",
+                "ja4": ja4 or "N/A",
+                "mitre": mitre,
+                "statusText": "SetTcpEntry RST + WFP Blocked" if mitigated else "Detection Reported (Awaiting Analyst)",
+                "actionTaken": "Autonomous Tier-2 Containment Executed" if mitigated else "Alert queued for analyst review",
+                "live": True,
+            }
+            detection_id = "LIVE-DET-" + hashlib.sha1(f"{host_id}:{flow_key}:{score:.4f}".encode("utf-8")).hexdigest()[:10].upper()
+            if not any(a["id"] == detection_id for a in self.live_alerts):
+                self.live_alerts.insert(0, {**alert_base, "id": detection_id, "eid": 9001, "severity": "CRITICAL" if verdict == "CRITICAL" else "HIGH"})
+            if mitigated:
+                action_id = "LIVE-ACT-" + hashlib.sha1(f"{host_id}:{flow_key}".encode("utf-8")).hexdigest()[:10].upper()
+                if not any(a["id"] == action_id for a in self.live_alerts):
+                    self.live_alerts.insert(0, {
+                        **alert_base,
+                        "id": action_id,
+                        "eid": 9002,
+                        "severity": "CRITICAL" if verdict == "CRITICAL" else "HIGH",
+                        "statusText": "SetTcpEntry RST + WFP Blocked",
+                    })
+            self.live_alerts = self.live_alerts[:500]
+
+            # Derive a compact alert record for the API/UI response.
+            return {**alert_base, "id": detection_id, "eid": 9001, "severity": "CRITICAL" if verdict == "CRITICAL" else "HIGH"}
+
     def get_pid_history_summary(self, host_id: str, pid: int) -> dict[str, Any]:
         """Returns comprehensive chronological connection history and bandwidth metrics for a specific PID."""
         with self.lock:

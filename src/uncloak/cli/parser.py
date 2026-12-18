@@ -92,6 +92,24 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="PORT",
         help="HTTP port for the Central SOC Web Cockpit (default: 8830)",
     )
+    parser.add_argument(
+        "--host",
+        default="127.0.0.1",
+        metavar="ADDR",
+        help="Manager bind address; use 0.0.0.0 to accept remote agents (UI stays loopback-only)",
+    )
+    parser.add_argument(
+        "--enroll-token",
+        default=None,
+        metavar="TOKEN",
+        help="Manager enrollment token or agent enrollment secret (or UNCLOAK_ENROLL_TOKEN)",
+    )
+    parser.add_argument(
+        "--agent-config",
+        default=None,
+        metavar="PATH",
+        help="Persistent agent credential/config JSON path",
+    )
 
     # Ingestion & SIEM options
     parser.add_argument(
@@ -436,8 +454,8 @@ def _handle_policy_cli(args: list[str]) -> int:
         hdr.append(f"v{pm.state.get('revision', 1)}", style="bold #10b981")
         hdr.append(f"  |  Config: {pm.policy_path}\n", style="#64748b")
         hdr.append(
-            f"Alert Threshold (EID 9001): {th.get('alert_confidence', 0.85):.3f}  |  "
-            f"Block Threshold (EID 9002): {th.get('block_confidence', 0.90):.3f}  |  "
+            f"Alert Threshold (EID 9001): {th.get('alert_confidence', 0.97):.3f}  |  "
+            f"Block Threshold (EID 9002): {th.get('block_confidence', 0.98):.3f}  |  "
             f"Max MAD Ratio: {th.get('max_mad_ratio', 0.18):.3f}  |  "
             f"Min Bursts: {th.get('min_bursts', 8)}",
             style="#e2e8f0",
@@ -531,7 +549,11 @@ def main(args: Optional[list[str]] = None) -> int:
 
     if parsed_args.install:
         from uncloak.agent.service import install_windows_service
-        return 0 if install_windows_service() else 1
+        return 0 if install_windows_service(
+            manager_url=parsed_args.soc_url,
+            config_path=parsed_args.agent_config,
+            enroll_token=parsed_args.enroll_token,
+        ) else 1
 
     if parsed_args.uninstall:
         from uncloak.agent.service import uninstall_windows_service
@@ -565,6 +587,10 @@ def main(args: Optional[list[str]] = None) -> int:
         from uncloak.export.siem import render_service_console_preview
 
         mgr_url = parsed_args.soc_url or f"http://127.0.0.1:{parsed_args.port}"
+        agent_config = parsed_args.agent_config
+        if agent_config is None:
+            from uncloak.agent.service import default_agent_config_path
+            agent_config = default_agent_config_path()
         agent = UncloakAgentService(
             manager_url=mgr_url,
             heartbeat_interval=parsed_args.interval,
@@ -572,6 +598,8 @@ def main(args: Optional[list[str]] = None) -> int:
             iface=parsed_args.interface,
             bpf_filter=parsed_args.filter,
             siem_out=parsed_args.siem_out,
+            enroll_token=parsed_args.enroll_token,
+            config_path=agent_config,
         )
         if parsed_args.json:
             events, _, _ = agent.emit_siem_cycle(
@@ -602,7 +630,12 @@ def main(args: Optional[list[str]] = None) -> int:
 
     if is_web:
         from uncloak.ui.desktop import launch_desktop
-        return launch_desktop(port=parsed_args.port)
+        return launch_desktop(
+            port=parsed_args.port,
+            host=parsed_args.host,
+            demo=bool(parsed_args.demo),
+            enroll_token=parsed_args.enroll_token,
+        )
 
     # Bare invocation ('uncloak'): print clean CLI command matrix instead of hijacking browser
     _print_cli_overview()

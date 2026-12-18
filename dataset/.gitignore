@@ -3,7 +3,6 @@
 work/
 processed/
 captures/
-models/
 certs/
 *.db
 *.db-wal
@@ -22,3 +21,4 @@ session.json
 __pycache__/
 *.pyc
 .pytest_cache/
+!models/metrics_combined_v1.json

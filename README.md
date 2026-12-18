@@ -7,7 +7,7 @@
   <a href="https://python.org"><img src="https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12-blue.svg" alt="Python 3.10+"></a>
   <img src="https://img.shields.io/badge/platform-Windows%2010%2F11%20%7C%20Server%20x64-0078D6.svg" alt="Platform: Windows x64">
   <img src="https://img.shields.io/badge/telemetry-OCSF%20v1.1.0%20%7C%20EID%209001%2F9002-6366f1.svg" alt="OCSF v1.1.0 & Windows Event ID 9001/9002">
-  <img src="https://img.shields.io/badge/tests-27%20passing-10b981.svg" alt="Tests: 27 Passing">
+  <img src="https://img.shields.io/badge/tests-75%20passing-10b981.svg" alt="Tests: 75 Passing">
 </p>
 
 ---
@@ -65,7 +65,7 @@ Uncloak separates **silent endpoint execution** (zero listening ports, zero inte
 ```
 
 > [!NOTE]
-> **Implementation Status (`v0.2.0-alpha`):** The CLI architecture across all 4 operational modes, `FlowFeaturesV1` statistical engine, PCAP replay harness, OCSF `v1.1.0` / Windows Event Log `EID 9001/9002` exporter, SQLite WAL storage ledger, Rich TUI Cockpit, Central SOC Web Console (with isolated `--demo` 32-endpoint simulation fleet), and Win32 `ctypes` attribution/eviction bindings are implemented and covered by the 27-test suite. End-to-end live Npcap kernel capture integration, trained ML model bundle, and automatic Registry/CIDR AD Tier auto-fingerprinting remain under active development.
+> **Implementation Status (`v0.2.0`):** All 4 operational modes are implemented: the Windows endpoint agent with outbound enrollment, per-agent bearer authentication, Npcap live capture and offline telemetry buffering, Win32 `GetExtendedTcpTable` / `WinVerifyTrust` attribution, `SetTcpEntry` and firewall containment, OCSF `v1.1.0` / Windows Event Log `EID 9001` and `EID 9002` export, the live-only Central SOC Manager with an isolated `--demo` fleet mode, the Rich TUI cockpit, and the PCAP replay harness. The bundled inference model is the safe JSON 400-tree XGBoost detector trained on the combined 3,254-row legacy and Windows 11 hard-pilot corpus. The unit suite contains 75 tests and the dataset pipeline suite contains 25 tests. Final CPU/RAM performance optimization remains a separate validation task.
 
 ---
 
@@ -87,9 +87,11 @@ Designed for production deployment across workstations and servers as a silent b
 # Run one SIEM emission & validation cycle (writes OCSF NDJSON + Windows Event ID 9001/9002)
 uncloak service --once
 
-# Run in foreground continuous daemon mode (or install as SYSTEM startup task)
-uncloak service
-uncloak service --siem-out C:\ProgramData\Uncloak\logs\uncloak_alerts.ndjson
+# Run in foreground continuous daemon mode with authenticated Manager enrollment
+uncloak service --soc-url http://192.168.122.1:8830 --enroll-token <TOKEN> --agent-config C:\ProgramData\Uncloak\agent.json --siem-out C:\ProgramData\Uncloak\logs\uncloak_alerts.ndjson
+
+# Install as a SYSTEM startup task with persistent credentials
+uncloak --install --soc-url http://192.168.122.1:8830 --enroll-token <TOKEN> --agent-config C:\ProgramData\Uncloak\agent.json
 
 # Emit line-delimited OCSF v1.1.0 JSON directly to stdout for piping
 uncloak service --json
@@ -104,7 +106,7 @@ Standalone agent entrypoint:
 
 ```powershell
 uncloak-agent --once --siem-out uncloak_alerts.ndjson
-uncloak-agent --manager http://10.0.0.5:8830
+uncloak-agent --manager http://192.168.122.1:8830 --enroll-token <TOKEN> --config C:\ProgramData\Uncloak\agent.json
 ```
 
 ### Mode 2: On-Demand Endpoint Terminal Cockpit (`uncloak --ui` / `uncloak tui`)
@@ -137,13 +139,13 @@ uncloak --ui --demo
 
 ### Mode 3: Central SOC Manager Web Console (`uncloak manager` / `uncloak-manager`)
 
-Centralized 5-module SOC platform serving an **Enterprise Daylight (Default)** and **Soft Slate-Blue Dark** dual-theme interface modeled on modern SIEM/XDR workflows (default `http://127.0.0.1:8830` via `uncloak manager`, or `http://127.0.0.1:8443` via standalone `uncloak-manager`).
+Centralized 5-module SOC platform serving an **Enterprise Daylight (Default)** and **Soft Slate-Blue Dark** dual-theme interface modeled on modern SIEM/XDR workflows. Default mode is **live-only** and starts with an empty fleet until an enrolled agent checks in. The UI binds to loopback only, while authenticated agent endpoints can accept remote traffic when `--host 0.0.0.0` or a bridge address is supplied.
 
 ```powershell
-# Launch Central SOC Manager on default port 8830 (opens Edge App Mode / browser)
-uncloak manager
+# Launch live Central SOC Manager on port 8830 for local UI and remote agents
+uncloak manager --host 0.0.0.0 --port 8830 --enroll-token <TOKEN>
 
-# Launch with isolated 32-endpoint multi-tier simulation fleet on a custom port
+# Launch isolated 32-endpoint simulation fleet (demo data never mixes with live endpoints)
 uncloak manager --demo --port 8830
 ```
 
@@ -183,6 +185,11 @@ uncloak -r samples/sliver_c2_capture.pcap --threshold 0.80 --min-bursts 8 --json
 | `--demo` | `False` | Load isolated simulated telemetry (strictly separated from real endpoint telemetry) |
 | `--once` | `False` | Execute a single SIEM OCSF + Windows Event Log validation cycle and exit |
 | `--port PORT` | `8830` | HTTP bind port for the Central SOC Web Console |
+| `--host ADDR` | `127.0.0.1` | Manager bind address; use `0.0.0.0` to accept remote agent APIs while the UI stays loopback-only |
+| `--enroll-token TOKEN` | env / generated | Shared one-time enrollment secret for agents or Manager startup |
+| `--agent-config PATH` | platform data path | Persistent agent credential/config JSON (`manager_url`, `host_id`, `agent_token`) |
+| `--soc-url URL` | `http://127.0.0.1:<port>` | Central Manager URL used by the agent |
+| `--interval SEC` | `15.0` | Agent heartbeat and telemetry sync interval |
 | `-i IFACE`, `--interface IFACE` | `None` | Network capture interface index or adapter name |
 | `-f BPF`, `--filter BPF` | `tcp and (port 443 or port 8443)` | Berkeley Packet Filter expression for packet ingestion |
 | `-j`, `--json` | `False` | Emit line-delimited OCSF v1.1.0 JSON (`NDJSON`) to stdout |
@@ -196,6 +203,8 @@ uncloak -r samples/sliver_c2_capture.pcap --threshold 0.80 --min-bursts 8 --json
 ---
 
 ## FlowFeaturesV1 Detection Contract (12-Dimension Vector)
+
+The runtime `C2Predictor` loads the bundled safe JSON XGBoost model `src/uncloak/detection/c2_model_v2.json` (400 trees, 12 features, host-context features masked, no pickle or joblib). Out-of-fold grouped metrics and the combined-corpus model decision are documented in [`dataset/COMBINED_MODEL_RESULTS.md`](dataset/COMBINED_MODEL_RESULTS.md). Legacy `c2_model_v1.json` and ONNX files remain for compatibility and reproduction of earlier benchmarks.
 
 Every qualified socket session (`>= 8` bursts separated by `>= 200ms` idle gaps) is compressed into an invariant **12-dimension numerical feature vector** defined in `src/uncloak/core/models.py`:
 
@@ -240,6 +249,8 @@ Every endpoint agent exports detections through two local forwarder-ready channe
 2. **OCSF `v1.1.0` Network Activity (`class_uid: 4001`) NDJSON (`uncloak_alerts.ndjson`):**
    * Machine-readable structured JSON containing full 5-tuple metadata, `actor.process` lineage (`pid`, `uid` ProcessGuid, `file.path`, `SHA-256`, `is_signed`), MITRE ATT&CK technique IDs, and all 12 `FlowFeaturesV1` values.
 
+> **Native Windows Event Log note:** `eventcreate.exe` accepts IDs `1` to `1000`, so the `UncloakSensor` application source records native Event IDs `901` and `902` with `[Uncloak EID 9001]` / `[Uncloak EID 9002]` in the event message. OCSF records retain `windows_event_id: 9001` / `9002` in metadata, and the application log source, message, severity, host, process and 5-tuple fields are preserved for Wazuh and Splunk correlation.
+
 Copy-ready Wazuh (`local_rules.xml` Rules `100901` / `100902`, `ossec.conf`) and Splunk (`inputs.conf` + multi-host correlation SPL) templates are built directly into **View 5 (`Policies & SIEM`)** of `uncloak manager`.
 
 ---
@@ -258,9 +269,11 @@ python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -e .
 
-# 3. Verify CLI installation & run test suite
+# 3. Verify CLI installation, tests, and optional standalone executable build
 uncloak
 python tests/run_tests.py
+python dataset/tests/test_dataset_pipeline.py
+powershell -ExecutionPolicy Bypass -File packaging\build_windows.ps1
 ```
 
 *Optional for live packet capture on Windows:* Install [Npcap](https://npcap.com/) with **"Install Npcap in WinPcap API-compatible Mode"** enabled. Live sniffing and kernel `SetTcpEntry` / WFP mitigation require an Administrator PowerShell prompt; simulated `--demo` fleet inspection, offline PCAP replay (`uncloak -r`), and `uncloak service --once` run with standard privileges.
@@ -274,21 +287,23 @@ python3 -m venv .venv
 source .venv/bin/activate
 pip install -e .
 
-# Run offline PCAP replay benchmark or launch Central SOC Manager
+# Run offline PCAP replay benchmark, live Central SOC Manager, or isolated demo
 uncloak -r samples/sliver_c2_capture.pcap
+uncloak manager --host 0.0.0.0 --port 8830 --enroll-token <TOKEN>
 uncloak manager --demo --port 8830
 ```
 
 ### Verification & Test Suite
 
-Run the full automated unit suite (`27` tests spanning kernel attribution fixtures, burst cadence math, SQLite WAL ledger persistence, mitigation validation, PCAP replay, and OCSF SIEM export):
+Run the full automated unit suite (`75` tests spanning kernel attribution fixtures, burst cadence math, SQLite WAL ledger persistence, mitigation validation, PCAP replay, OCSF SIEM export, Manager transport/live enrollment, and the bundled XGBoost runtime contract) and the dataset pipeline suite (`25` tests):
 
 ```powershell
 python tests/run_tests.py
-# Or with pytest (dev extras):
-pip install -e ".[dev]"
-pytest
+python dataset/tests/test_dataset_pipeline.py
+# Optional CI matrix and standalone Windows build are defined in docs/ci.yml.template (copy to .github/workflows/ci.yml to activate) and packaging/
 ```
+
+The validated two-machine live deployment, measured detection/containment evidence and screenshots are recorded in [`docs/DEPLOYMENT_AND_DEMO.md`](docs/DEPLOYMENT_AND_DEMO.md).
 
 ### Repository Layout
 
@@ -306,9 +321,12 @@ uncloak/
 │   ├── mitigation/   # Win32 SetTcpEntry(DELETE_TCB) socket eviction & validated netsh WFP containment
 │   ├── storage/      # Embedded SQLite WAL persistence engine
 │   └── ui/           # Rich Terminal Cockpit (--ui) and Central SOC Web Console (uncloak manager)
+├── dataset/          # Burst-store pipeline, gates, grouped splits, trainer, exporter and combined model results
+├── data/samples/     # Legacy corpus, combined 3,254-row corpus and safe JSON/ONNX artifacts
+├── packaging/        # PyInstaller one-file Windows spec and PowerShell build script
 ├── samples/          # Bundled synthetic multi-flow capture (`sliver_c2_capture.pcap`) & generator
-├── tests/            # 27 automated unit & pipeline tests (`tests/run_tests.py`)
-├── docs/             # Scientific foundations, specifications & CI templates
+├── tests/            # 75 automated unit tests (`tests/run_tests.py`)
+├── docs/             # Scientific foundations, specifications, screenshots and runbooks
 ├── CHANGELOG.md
 ├── CONTRIBUTING.md
 ├── SECURITY.md

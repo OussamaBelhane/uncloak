@@ -1,3 +1,5 @@
+> **Release note (combined corpus):** The comparison below explains the pilot-only experiments on the 618-row Windows 11 corpus. The final shipped model was retrained after combining that pilot with the legacy 2,636-row corpus and re-evaluating logistic regression, random forest, HistGradientBoosting and XGBoost. XGBoost won on combined and hard-pilot ROC-AUC, PR-AUC and recall at a matched 5% false-positive rate. See [`COMBINED_MODEL_RESULTS.md`](COMBINED_MODEL_RESULTS.md) for the released model decision, thresholds and limitations.
+
 # Model comparison and recommendation
 
 All figures in this document were measured on the pilot corpus and are reproducible

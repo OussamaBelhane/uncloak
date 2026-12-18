@@ -91,28 +91,46 @@ class IngestionServer:
         logger.info("Agent registered: %s (OS: %s)", host_id, metadata.get("os_version", "Unknown"))
         return {"status": "REGISTERED", "host_id": host_id}
 
-    async def ingest_telemetry(self, host_id: str, flow_data: dict[str, Any]) -> dict[str, Any]:
-        """Receives flow telemetry from an agent and drains any piggybacked mitigation commands."""
-        logger.debug("Received telemetry from %s: PID %s", host_id, flow_data.get("pid"))
+    def pop_commands(self, host_id: str) -> list[dict[str, Any]]:
+        """Synchronously drains pending commands for one agent check-in."""
         commands: list[dict[str, Any]] = []
         queue = self._pending_commands.get(host_id)
         if queue:
             while queue:
                 commands.append(queue.popleft())
+        return commands
+
+    async def ingest_telemetry(self, host_id: str, flow_data: dict[str, Any]) -> dict[str, Any]:
+        """Receives flow telemetry from an agent and drains any piggybacked mitigation commands."""
+        logger.debug("Received telemetry from %s: keys=%s", host_id, sorted(flow_data.keys())[:8])
+        commands = self.pop_commands(host_id)
         return {
             "status": "ACK",
             "mitigation": commands[0] if commands else None,
             "commands": commands,
         }
 
-    async def dispatch_mitigation(self, host_id: str, pid: int, remote_ip: str, remote_port: int = 0) -> bool:
+    async def dispatch_mitigation(
+        self,
+        host_id: str,
+        pid: int,
+        remote_ip: str,
+        remote_port: int = 0,
+        local_ip: str = "",
+        local_port: int = 0,
+        program_path: str = "",
+    ) -> bool:
         """Queues an active SEVER_SOCKET command for outbound-only delivery to the endpoint."""
-        cmd = {
+        cmd: dict[str, Any] = {
             "action": "SEVER_SOCKET",
             "pid": int(pid),
+            "local_ip": str(local_ip),
+            "local_port": int(local_port),
             "remote_ip": str(remote_ip),
             "remote_port": int(remote_port),
         }
+        if program_path:
+            cmd["program_path"] = str(program_path)
         self.queue_command(host_id, cmd)
         logger.warning("Queued SEVER_SOCKET command for %s (PID %d -> %s)", host_id, pid, remote_ip)
         return True

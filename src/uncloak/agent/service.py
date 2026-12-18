@@ -17,13 +17,14 @@ import sys
 import threading
 import time
 import uuid
-from dataclasses import replace
+from dataclasses import asdict, replace
+from pathlib import Path
 from typing import Any, Optional
-from urllib import request
 
 import psutil
 
 from uncloak import __version__
+from uncloak.agent.transport import ManagerTransport
 from uncloak.attribution.cache import SocketAttributionCache
 from uncloak.attribution.identity import classify_path, generate_process_guid, get_file_sha256
 from uncloak.attribution.table import get_extended_tcp_table
@@ -47,6 +48,22 @@ from uncloak.storage.database import TelemetryDatabase
 logger = logging.getLogger("uncloak.agent")
 
 
+def default_agent_config_path() -> str:
+    """Returns the per-platform persistent agent config path."""
+    if os.name == "nt":
+        base = os.environ.get("ProgramData") or r"C:\ProgramData"
+        return os.path.join(base, "Uncloak", "agent.json")
+    return os.path.join(os.path.expanduser("~"), ".uncloak", "agent.json")
+
+
+def default_agent_data_dir() -> str:
+    """Returns the per-platform data directory for logs and SQLite state."""
+    if os.name == "nt":
+        base = os.environ.get("ProgramData") or r"C:\ProgramData"
+        return os.path.join(base, "Uncloak")
+    return os.path.join(os.path.expanduser("~"), ".uncloak")
+
+
 class UncloakAgentService:
     """Headless enterprise agent daemon operating with lightweight footprint."""
 
@@ -59,32 +76,51 @@ class UncloakAgentService:
         iface: Optional[str] = None,
         bpf_filter: Optional[str] = None,
         siem_out: Optional[str] = None,
+        enroll_token: Optional[str] = None,
+        config_path: Optional[str] = None,
+        ca_cert_path: Optional[str] = None,
     ) -> None:
-        self.manager_url = manager_url.rstrip("/")
-        self.auth_token = (
-            auth_token
-            or os.environ.get("UNCLOAK_AGENT_TOKEN")
-            or secrets.token_urlsafe(32)
+        self.config_path = Path(config_path) if config_path else None
+        self.enroll_token = enroll_token or os.environ.get("UNCLOAK_ENROLL_TOKEN") or ""
+        self.host_id = f"host-{socket.gethostname().lower()}"
+        self.hostname = socket.gethostname().upper()
+        self.ip_address = self._resolve_primary_ip()
+        explicit_token = auth_token or os.environ.get("UNCLOAK_AGENT_TOKEN") or ""
+        self.transport = ManagerTransport(
+            manager_url=manager_url.rstrip("/"),
+            host_id=self.host_id,
+            agent_token=explicit_token,
+            config_path=self.config_path,
+            ca_cert_path=Path(ca_cert_path) if ca_cert_path else None,
         )
+        if self.config_path and self.config_path.exists():
+            self.transport.load_config(self.config_path)
+            if self.transport.host_id:
+                self.host_id = self.transport.host_id
+                self.transport.host_id = self.host_id
+            if self.transport.manager_url:
+                self.transport.manager_url = self.transport.manager_url.rstrip("/")
+        self.manager_url = self.transport.manager_url.rstrip("/")
+        self.auth_token = self.transport.agent_token or secrets.token_urlsafe(32)
         self.heartbeat_interval = heartbeat_interval
         self.iface = iface
         self.siem_out = siem_out
         self.is_running = False
-        self.host_id = f"host-{socket.gethostname().lower()}"
-        self.hostname = socket.gethostname().upper()
-        self.ip_address = self._resolve_primary_ip()
         self._lock = threading.Lock()
         self._active_sessions: dict[str, FlowSession] = {}
+        self._pending_findings: list[dict[str, Any]] = []
         self._sig_cache: dict[tuple[str, float, int], tuple[bool, str]] = {}
         self._sha_cache: dict[tuple[str, float, int], str] = {}
         self._boot_time = float(psutil.boot_time())
         self.socket_cache = SocketAttributionCache(ttl_seconds=30.0)
         self.policy_manager = PolicyManager()
         self.predictor = C2Predictor()
+        self._socket_refresh_lock = threading.Lock()
         self.live_capture = LivePacketCapture(
             bpf_filter=bpf_filter or DEFAULT_OUTBOUND_BPF,
             local_ips={self.ip_address, "127.0.0.1", "::1"},
         )
+        self.live_capture.attribution_callback = self._refresh_socket_cache
         self.telemetry_db = TelemetryDatabase(db_path=db_path)
 
     def _cached_verify_authenticode(self, exe_path: str) -> tuple[bool, str]:
@@ -147,6 +183,8 @@ class UncloakAgentService:
 
     def _refresh_socket_cache(self) -> int:
         """Populates the ephemeral 5-tuple attribution cache from the kernel TCP table."""
+        if not self._socket_refresh_lock.acquire(blocking=False):
+            return 0
         try:
             rows = get_extended_tcp_table()
             ingested = self.socket_cache.ingest_table_rows(rows, resolver=self._resolve_pid_metadata)
@@ -155,6 +193,8 @@ class UncloakAgentService:
         except Exception as exc:
             logger.debug("Socket cache refresh error: %s", exc)
             return 0
+        finally:
+            self._socket_refresh_lock.release()
 
     def _resolve_primary_ip(self) -> str:
         """Determines the primary local IP address without external DNS calls."""
@@ -165,6 +205,30 @@ class UncloakAgentService:
         except Exception:
             return "127.0.0.1"
 
+    def _ensure_manager_enrollment(self) -> bool:
+        """Performs one-time enrollment when no per-agent bearer token is configured yet."""
+        if self.transport.agent_token:
+            return True
+        if not self.enroll_token:
+            return False
+        try:
+            self.transport.host_id = self.host_id
+            self.transport.enroll(
+                self.enroll_token,
+                metadata={
+                    "hostname": self.hostname,
+                    "ip_address": self.ip_address,
+                    "os_version": f"{platform.system()} {platform.release()}",
+                    "agent_version": __version__,
+                },
+            )
+            self.auth_token = self.transport.agent_token
+            logger.info("Enrolled with Central Manager [%s] at %s", self.host_id, self.manager_url)
+            return True
+        except Exception as exc:
+            logger.debug("Manager enrollment pending (%s): %s", self.manager_url, exc)
+            return False
+
     def start(self, daemon: bool = True) -> None:
         """Starts live packet capture, socket attribution cache, and heartbeat synchronization."""
         self.is_running = True
@@ -174,6 +238,7 @@ class UncloakAgentService:
             self.manager_url,
         )
         self.live_capture.start(iface=self.iface)
+        self._ensure_manager_enrollment()
 
         if daemon:
             t = threading.Thread(target=self._telemetry_worker, daemon=True)
@@ -191,11 +256,18 @@ class UncloakAgentService:
         eff_pol = self.policy_manager.get_effective_policy(self.host_id)
         thresholds = eff_pol["thresholds"]
         req_bursts = min_bursts if min_bursts is not None else int(thresholds.get("min_bursts", 8))
-        alert_conf = float(thresholds.get("alert_confidence", 0.85))
-        block_conf = float(thresholds.get("block_confidence", 0.90))
+        alert_conf = float(thresholds.get("alert_confidence", 0.97))
+        block_conf = float(thresholds.get("block_confidence", 0.98))
+
+        # Retire flows that went quiet before extracting, so a connection that ended
+        # is still scored instead of waiting for the next packet that never arrives.
+        self.live_capture.sweep()
 
         findings: list[dict[str, Any]] = []
         for state, features in self.live_capture.extract_ready_flows(min_bursts=req_bursts):
+            if features.n_bursts <= state.evaluated_bursts:
+                continue
+            state.evaluated_bursts = features.n_bursts
             attr = self.socket_cache.lookup(
                 local_ip=state.local_ip,
                 local_port=state.last_local_port,
@@ -211,8 +283,9 @@ class UncloakAgentService:
 
             pred = self.predictor.predict_flow(features)
             score = float(pred.get("threat_score", 0.0))
-            if score < alert_conf:
+            if score < alert_conf or state.alerted:
                 continue
+            state.alerted = True
 
             pid = attr.pid if attr else 0
             proc_name = attr.process_name if attr else "unknown"
@@ -251,14 +324,22 @@ class UncloakAgentService:
             )
             if can_auto:
                 severed = sever_tcp_connection(state.local_ip, state.last_local_port, state.dst_ip, state.dst_port)
-                blocked = True
-                if mode == "auto_wfp" and exe_path:
-                    blocked = block_application_destination(
-                        rule_name=f"Uncloak_Auto_{state.dst_ip}",
-                        program_path=exe_path,
-                        remote_ip=state.dst_ip,
+                if mode == "auto_wfp":
+                    firewall_blocked = (
+                        block_application_destination(
+                            rule_name=f"Uncloak_Auto_{state.dst_ip}",
+                            program_path=exe_path,
+                            remote_ip=state.dst_ip,
+                        )
+                        if exe_path
+                        else False
                     )
-                mitigated = severed and blocked
+                    # Short-lived HTTP check-ins may already have closed their TCP
+                    # socket by the time the 8-burst window is scored. The per-app
+                    # outbound firewall rule still contains the destination.
+                    mitigated = bool(firewall_blocked or severed)
+                else:
+                    mitigated = bool(severed)
                 action_type = "AUTONOMOUS_SEVER_WFP" if mode == "auto_wfp" else "AUTONOMOUS_SEVER_TCB"
                 self.telemetry_db.record_mitigation(
                     action_id=f"mit-{state.flow_key}-{int(time.time() * 1000)}-{uuid.uuid4().hex[:6]}",
@@ -270,8 +351,7 @@ class UncloakAgentService:
                 )
 
             if self.siem_out:
-                ev = build_ocsf_detection_event(
-                    event_id=EVENT_ID_CONTAINMENT_EXECUTED if mitigated else EVENT_ID_C2_DETECTED,
+                shared_event = dict(
                     hostname=self.hostname,
                     src_ip=state.local_ip,
                     src_port=state.last_local_port,
@@ -290,25 +370,53 @@ class UncloakAgentService:
                     features_v1=pred.get("feature_vector_v1"),
                     reasons=pred.get("top_features"),
                 )
-                append_ndjson_alert(ev, log_path=self.siem_out)
-                emit_windows_event_log(
-                    EVENT_ID_CONTAINMENT_EXECUTED if mitigated else EVENT_ID_C2_DETECTED,
-                    verdict,
-                    ev["message"],
+                detection_event = build_ocsf_detection_event(
+                    event_id=EVENT_ID_C2_DETECTED,
+                    containment_action="Pending Analyst / SOAR",
+                    **shared_event,
                 )
+                append_ndjson_alert(detection_event, log_path=self.siem_out)
+                emit_windows_event_log(EVENT_ID_C2_DETECTED, verdict, detection_event["message"])
+                if mitigated:
+                    containment_event = build_ocsf_detection_event(
+                        event_id=EVENT_ID_CONTAINMENT_EXECUTED,
+                        containment_action="SetTcpEntry(DELETE_TCB) + netsh advfirewall Outbound Block",
+                        **shared_event,
+                    )
+                    append_ndjson_alert(containment_event, log_path=self.siem_out)
+                    emit_windows_event_log(
+                        EVENT_ID_CONTAINMENT_EXECUTED,
+                        verdict,
+                        containment_event["message"],
+                    )
 
-            findings.append({
+            finding = {
                 "flow_key": state.flow_key,
+                "src_ip": state.local_ip,
+                "src_port": state.last_local_port,
+                "dst_ip": state.dst_ip,
+                "dst_port": state.dst_port,
                 "pid": pid,
                 "process_name": proc_name,
                 "process_guid": proc_guid,
                 "process_sha256": proc_sha256,
+                "executable_path": exe_path,
+                "is_signed": bool(attr.is_signed) if attr else False,
                 "ja4": state.ja4,
                 "sni": state.sni,
                 "threat_score": score,
+                "verdict": verdict,
+                "confidence_level": pred.get("confidence_level"),
+                "c2_framework": str(pred.get("c2_profile_hint") or "Periodic C2 Beacon"),
+                "mitre_technique": str(pred.get("mitre_technique") or "T1071.001 (Web Protocols)"),
+                "reasons": pred.get("top_features") or [],
+                "features": asdict(features),
                 "mitigated": mitigated,
                 "effective_mode": eff_pol["effective_mode"],
-            })
+                "detected_at": time.time(),
+            }
+            findings.append(finding)
+            self._pending_findings.append(finding)
         return findings
 
     def _telemetry_worker(self) -> None:
@@ -316,6 +424,7 @@ class UncloakAgentService:
         while self.is_running:
             try:
                 self._refresh_socket_cache()
+                self._ensure_manager_enrollment()
                 self.evaluate_live_flows()
                 self._send_heartbeat()
             except Exception as exc:
@@ -415,8 +524,17 @@ class UncloakAgentService:
         return processes[:80], connections[:100]
 
     def _send_heartbeat(self) -> None:
-        """Sends signed JSON heartbeat payload to Manager endpoint."""
+        """Sends authenticated heartbeat/findings through the outbound ManagerTransport."""
         procs, conns = self._collect_local_telemetry()
+        findings = list(self._pending_findings)
+        own_cpu = 0.0
+        own_ram_mb = 0.0
+        try:
+            own = psutil.Process()
+            own_cpu = round(float(own.cpu_percent(interval=None)), 2)
+            own_ram_mb = round(own.memory_info().rss / (1024 * 1024), 1)
+        except Exception:
+            pass
         payload = {
             "host_id": self.host_id,
             "hostname": self.hostname,
@@ -425,26 +543,19 @@ class UncloakAgentService:
             "agent_version": __version__,
             "timestamp": time.time(),
             "active_sockets": len(conns) if conns else len(self._active_sessions),
+            "cpu_percent": own_cpu,
+            "ram_mb": own_ram_mb,
             "processes": procs,
             "connections": conns,
+            "findings": findings,
         }
-        data = json.dumps(payload).encode("utf-8")
-        req = request.Request(
-            f"{self.manager_url}/api/agent/heartbeat",
-            data=data,
-            headers={
-                "Content-Type": "application/json",
-                "X-Uncloak-Token": self.auth_token,
-            },
-        )
-        try:
-            with request.urlopen(req, timeout=3.0) as resp:
-                if resp.status == 200:
-                    raw_cmd = resp.read()
-                    if raw_cmd:
-                        self._process_manager_directives(json.loads(raw_cmd))
-        except Exception:
-            pass
+        commands = self.transport.push_telemetry(payload)
+        # push_telemetry either delivers the payload or appends the same dict to its
+        # bounded offline queue, so the local pending list can be cleared safely.
+        self._pending_findings.clear()
+        for directive in commands:
+            if isinstance(directive, dict):
+                self._process_manager_directives(directive)
 
     def _process_manager_directives(self, directive: dict[str, Any]) -> None:
         """Processes mitigation directives dispatched by the Central Manager."""
@@ -465,7 +576,15 @@ class UncloakAgentService:
                 remote_port,
                 target_pid,
             )
-            sever_tcp_connection(local_ip, local_port, remote_ip, remote_port)
+            success = sever_tcp_connection(local_ip, local_port, remote_ip, remote_port)
+            self.telemetry_db.record_mitigation(
+                action_id=f"remote-sever-{int(time.time() * 1000)}-{uuid.uuid4().hex[:6]}",
+                action_type="REMOTE_SEVER_SOCKET",
+                target_pid=int(target_pid or 0),
+                target_destination=f"{remote_ip}:{remote_port}",
+                success=success,
+                details=f"dispatched by Central Manager local={local_ip}:{local_port}",
+            )
         elif action == "BLOCK_DESTINATION" and program_path and remote_ip != "0.0.0.0":
             rule_name = f"Uncloak_Contain_{target_pid}_{remote_ip}"
             logger.warning(
@@ -639,7 +758,12 @@ def _render_service_lifecycle_panel(
     )
 
 
-def install_windows_service(console: Optional[object] = None) -> bool:
+def install_windows_service(
+    console: Optional[object] = None,
+    manager_url: Optional[str] = None,
+    config_path: Optional[str] = None,
+    enroll_token: Optional[str] = None,
+) -> bool:
     """Installs Uncloak Agent as a silent background SYSTEM task on Windows boot."""
     if sys.platform != "win32":
         _render_service_lifecycle_panel(
@@ -652,9 +776,46 @@ def install_windows_service(console: Optional[object] = None) -> bool:
         )
         return False
 
-    pythonw = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
-    if not os.path.exists(pythonw):
-        pythonw = sys.executable
+    target_config = config_path or default_agent_config_path()
+    data_dir = default_agent_data_dir()
+    try:
+        os.makedirs(os.path.dirname(target_config), exist_ok=True)
+        os.makedirs(os.path.join(data_dir, "logs"), exist_ok=True)
+    except OSError:
+        pass
+    target_manager = (manager_url or "http://127.0.0.1:8830").rstrip("/")
+    siem_path = os.path.join(data_dir, "logs", "uncloak_alerts.ndjson")
+    db_path = os.path.join(data_dir, "uncloak.db")
+
+    if getattr(sys, "frozen", False):
+        exe = sys.executable
+        task_cmd = (
+            f'"{exe}" service --soc-url "{target_manager}" --agent-config "{target_config}" '
+            f'--siem-out "{siem_path}" --db "{db_path}"'
+        )
+        bin_cmd = os.path.basename(exe)
+    else:
+        pythonw = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
+        if not os.path.exists(pythonw):
+            pythonw = sys.executable
+        task_cmd = (
+            f'"{pythonw}" -m uncloak.agent.service --manager "{target_manager}" '
+            f'--config "{target_config}" --siem-out "{siem_path}" --db "{db_path}"'
+        )
+        bin_cmd = _compact_bin_cmd(pythonw)
+    if enroll_token:
+        task_cmd += f' --enroll-token "{enroll_token}"'
+
+    # Task Scheduler limits /tr to 261 characters. Put the full command in a
+    # small launcher script under ProgramData and register only its path.
+    launcher_path = os.path.join(data_dir, "start_agent.cmd")
+    try:
+        with open(launcher_path, "w", encoding="utf-8", newline="\r\n") as launcher:
+            launcher.write("@echo off\n")
+            launcher.write(task_cmd + "\n")
+    except OSError as exc:
+        logger.error("Could not write service launcher %s: %s", launcher_path, exc)
+    task_cmd = f'"{launcher_path}"'
 
     task_name = "UncloakEndpointAgent"
     cmd = [
@@ -663,7 +824,7 @@ def install_windows_service(console: Optional[object] = None) -> bool:
         "/tn",
         task_name,
         "/tr",
-        f'"{pythonw}" -m uncloak.agent.service',
+        task_cmd,
         "/sc",
         "onstart",
         "/ru",
@@ -673,7 +834,6 @@ def install_windows_service(console: Optional[object] = None) -> bool:
         "/f",
     ]
     res = subprocess.run(cmd, shell=False, capture_output=True, text=True)
-    bin_cmd = _compact_bin_cmd(pythonw)
     if res.returncode == 0:
         _render_service_lifecycle_panel(
             "Windows SYSTEM Service Lifecycle (UncloakSensor)",
@@ -682,7 +842,8 @@ def install_windows_service(console: Optional[object] = None) -> bool:
             [
                 ("Privilege", "NT AUTHORITY\\SYSTEM (HIGHEST Integrity)", "#cbd5e1"),
                 ("Binary Path", bin_cmd, "#e2e8f0"),
-                ("Visibility", "Headless Daemon (0% taskbar, 0 listening ports)", "#cbd5e1"),
+                ("Config", target_config, "#cbd5e1"),
+                ("Manager", target_manager, "#cbd5e1"),
             ],
             hint="Run 'uncloak --status' to verify SCM trigger state.",
             console=console,
@@ -816,20 +977,33 @@ def main(args: Optional[list[str]] = None) -> int:
     parser.add_argument("--uninstall", action="store_true", help="Remove agent from Windows startup")
     parser.add_argument("--status", action="store_true", help="Query Windows startup service registration status")
     parser.add_argument("--manager", default="http://127.0.0.1:8830", help="Central Fleet Manager URL (optional)")
+    parser.add_argument("--config", default=None, help="Persistent agent config/credential JSON path")
+    parser.add_argument("--enroll-token", default=None, help="Manager enrollment token (or UNCLOAK_ENROLL_TOKEN)")
     parser.add_argument("--once", action="store_true", help="Run a single SIEM OCSF/EventLog emission check and exit")
     parser.add_argument("--siem-out", default="uncloak_alerts.ndjson", help="Path to write OCSF v1.1.0 NDJSON SIEM log")
+    parser.add_argument("--db", default="uncloak.db", help="Embedded SQLite WAL database path")
     
     parsed = parser.parse_args(args)
 
     if parsed.install:
-        return 0 if install_windows_service() else 1
+        return 0 if install_windows_service(
+            manager_url=parsed.manager,
+            config_path=parsed.config,
+            enroll_token=parsed.enroll_token,
+        ) else 1
     if parsed.uninstall:
         return 0 if uninstall_windows_service() else 1
     if parsed.status:
         query_service_status()
         return 0
 
-    agent = UncloakAgentService(manager_url=parsed.manager)
+    agent = UncloakAgentService(
+        manager_url=parsed.manager,
+        db_path=parsed.db,
+        siem_out=parsed.siem_out,
+        enroll_token=parsed.enroll_token,
+        config_path=parsed.config or default_agent_config_path(),
+    )
     if parsed.once:
         from rich.console import Console
         console = Console(color_system="truecolor")

@@ -263,3 +263,19 @@ def test_host_context_features_are_neutralized_by_default() -> None:
         a = predictor.predict_v1(no_context)["threat_score"]
         b = predictor.predict_v1(signed_system)["threat_score"]
         assert abs(a - b) < 1e-6, path.name
+
+
+def test_bundled_combined_xgboost_runtime_contract() -> None:
+    """Default predictor must load the bundled 400-tree combined XGBoost JSON model."""
+    predictor = C2Predictor()
+    assert predictor.backend == "json"
+    assert predictor.model_path.name == "c2_model_v2.json"
+    assert predictor.metadata.get("model_type") == "xgboost_json"
+    assert predictor._tree_model is not None
+    assert len(predictor._tree_model["trees"]) == 400
+    assert predictor.thresholds["high"] <= predictor.thresholds["critical"] < 1.0
+    result = predictor.predict_v1(C2_BEACON)
+    assert result["is_c2"] is True
+    assert result["confidence_level"] == "CRITICAL"
+    assert result["threat_score"] >= predictor.thresholds["critical"]
+    assert len(predictor.explain_prediction(C2_BEACON)) == 3
