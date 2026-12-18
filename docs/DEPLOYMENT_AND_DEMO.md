@@ -86,8 +86,8 @@ Observed results:
 
 Captured screenshots from the running live Manager:
 
-- [`docs/screenshots/live-fleet.png`](screenshots/live-fleet.png): Live Fleet view with `UNCLOAK-WIN10`, CRITICAL threat level, 99.0% score, 1 monitored host and 0 disconnected.
-- [`docs/screenshots/live-triage.png`](screenshots/live-triage.png): Endpoint Triage view showing `python.exe (PID 188) -> 192.168.122.1:8443`, 99.0% verdict, 2.0 s cadence, SEVERED state and Windows 10 host metadata.
+- [`docs/screenshots/live-fleet.png`](screenshots/live-fleet.png): Live Fleet view with `UNCLOAK-WIN10`, CRITICAL threat level, 98.6% score, measured agent footprint 0% CPU and 70.8 MB RSS, 1 monitored host and 0 disconnected.
+- [`docs/screenshots/live-triage.png`](screenshots/live-triage.png): Endpoint Triage view showing `python.exe (PID 5960) -> 192.168.122.1:8443`, 98.6% verdict, 2.0 s cadence, SEVERED state and Windows 10 host metadata.
 - [`docs/screenshots/live-alerts.png`](screenshots/live-alerts.png): Alerts and Event Log view showing both live indexed events (`Showing 2 of 2 Indexed Events`, 1 EID 9001 detection and 1 EID 9002 containment).
 - [`docs/screenshots/live-campaigns.png`](screenshots/live-campaigns.png): Campaign view showing the live correlated campaign for destination `192.168.122.1:8443`.
 
